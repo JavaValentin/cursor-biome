@@ -21,6 +21,8 @@ export function defaultPopupOptions(type: ModelType): PopupOptions {
     effort_enabled: true,
     efforts: ALL_EFFORTS.map((effort) => effort.value),
     fast_enabled: true,
+    fast_value: "fast",
+    verbose_variant_names: true,
     // Anthropic Messages has no temperature field; the server drops it, and the
     // UI hides it for the same reason.
     temperature_enabled: false,
@@ -118,6 +120,19 @@ export function PopupOptionsEditor({ type, options, onChange }: {
             })}
           >{effort.label}</button>;
         })}
+        <input
+          className={styles.addInput}
+          aria-label={t("添加自定义强度")}
+          placeholder={t("自定义…")}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            const value = event.currentTarget.value.trim().toLowerCase();
+            if (!value || !/^[a-z0-9._-]+$/.test(value) || options.efforts.includes(value)) return;
+            set({ efforts: [...options.efforts, value] });
+            event.currentTarget.value = "";
+          }}
+        />
       </div>
     </OptionRow>
 
@@ -126,6 +141,25 @@ export function PopupOptionsEditor({ type, options, onChange }: {
       description={t("开启后以 service_tier=fast 发送，速度更快。")}
       enabled={options.fast_enabled}
       onEnabledChange={(fast_enabled) => set({ fast_enabled })}
+    >
+      <label className={styles.inlineField}>
+        <span>{t("发送值")}</span>
+        <input
+          className={styles.addInput}
+          aria-label={t("快速模式发送值")}
+          placeholder="fast"
+          value={options.fast_value}
+          onChange={(event) => set({ fast_value: event.target.value })}
+        />
+        <span className={styles.fieldHint}>{t("例如 fast、priority、flex")}</span>
+      </label>
+    </OptionRow>
+
+    <OptionRow
+      name={t("完整名称")}
+      description={t("开启时模型名会带上档位（如 Fable 高强度）；关闭后只显示模型名。")}
+      enabled={options.verbose_variant_names}
+      onEnabledChange={(verbose_variant_names) => set({ verbose_variant_names })}
     />
 
     {supportsTemperature && <OptionRow

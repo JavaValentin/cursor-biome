@@ -160,18 +160,19 @@ pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
         .map(|id| id.request_id.as_str())
         .filter(|id| !id.is_empty())
         .ok_or_else(|| Error::Protocol("BidiAppend request_id is required".into()))?;
-    if !request.data_binary.is_empty() {
-        return Err(Error::Protocol(
-            "BidiAppend data_binary is not part of the captured protocol".into(),
-        ));
-    }
-    if request.data.is_empty() {
+    // Newer Cursor builds send the framed message in `data_binary` and leave
+    // the hex `data` field empty. Both carry the same AgentClientMessage, so
+    // accept either rather than rejecting the connection.
+    let payload = if !request.data_binary.is_empty() {
+        request.data_binary.clone()
+    } else if !request.data.is_empty() {
+        hex::decode(&request.data)
+            .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?
+    } else {
         return Err(Error::Protocol(
             "BidiAppend contains no AgentClientMessage".into(),
         ));
-    }
-    let payload = hex::decode(&request.data)
-        .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?;
+    };
     Ok(DecodedAppend {
         request_id: request_id.into(),
         seqno: request.append_seqno,
@@ -208,4 +209,49 @@ pub async fn append(
         })
         .await?;
     Ok(ai::BidiAppendResponse {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    fn append(data: &str, data_binary: Vec<u8>) -> ai::BidiAppendRequest {
+        ai::BidiAppendRequest {
+            data: data.into(),
+            request_id: Some(ai::BidiRequestId {
+                request_id: "req-1".into(),
+            }),
+            append_seqno: 1,
+            data_binary,
+        }
+    }
+
+    fn heartbeat() -> Vec<u8> {
+        agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::ClientHeartbeat(
+                agent::ClientHeartbeat::default(),
+            )),
+        }
+        .encode_to_vec()
+    }
+
+    /// Newer Cursor builds put the message in `data_binary` with an empty hex
+    /// `data` field. Rejecting that made every run reconnect forever.
+    #[test]
+    fn binary_appends_are_accepted() {
+        let decoded = decode(&append("", heartbeat())).expect("binary payload decodes");
+        assert_eq!(decoded.request_id, "req-1");
+        assert!(matches!(
+            decoded.message.message,
+            Some(agent::agent_client_message::Message::ClientHeartbeat(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_hex_appends_still_work() {
+        let hex_payload = hex::encode(heartbeat());
+        let decoded = decode(&append(&hex_payload, Vec::new())).expect("hex payload decodes");
+        assert_eq!(decoded.seqno, 1);
+    }
 }

@@ -8,9 +8,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::store::{
-    CommitPromptLocale, CommitSettings, DesktopSettings, ExternalApiSettings, PortSettings,
-    ProxySettings, ProxySettingsInput, StatisticsStorage, StatisticsStorageScope, TabSettings,
-    TokenPricingSettings,
+    CommitPromptLocale, CommitSettings, DesktopSettings, ExternalApiSettings, ModelCatalogSettings,
+    PortSettings, ProxySettings, ProxySettingsInput, StatisticsStorage, StatisticsStorageScope,
+    TabSettings, TokenPricingSettings,
 };
 
 use super::{ControlService, ObservabilitySettings};
@@ -92,6 +92,20 @@ pub async fn update_tab(
     Json(settings): Json<TabSettings>,
 ) -> Result<Json<TabSettings>> {
     Ok(Json(service.set_tab_settings(settings).await?))
+}
+
+pub async fn get_model_catalog(
+    State(service): State<ControlService>,
+) -> Result<Json<ModelCatalogSettings>> {
+    Ok(Json(service.model_catalog_settings().await?))
+}
+
+pub async fn update_model_catalog(
+    State(service): State<ControlService>,
+    Json(settings): Json<ModelCatalogSettings>,
+) -> Result<Json<ModelCatalogSettings>> {
+    service.set_model_catalog_settings(settings).await?;
+    get_model_catalog(State(service)).await
 }
 
 pub async fn get_desktop(State(service): State<ControlService>) -> Result<Json<DesktopSettings>> {

@@ -419,6 +419,8 @@ mod tests {
             effort_enabled: true,
             efforts: vec!["low".into(), "high".into()],
             fast_enabled: false,
+            fast_value: "fast".into(),
+            verbose_variant_names: false,
             temperature_enabled: true,
             temperature_default: Some(0.4),
             temperature_options: vec![0.0, 0.4, 0.8],

@@ -1,0 +1,31 @@
+@use "../../styles/typography" as type;
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.labels {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+
+.name {
+  color: var(--vscode-foreground);
+  font-size: type.$font-size-xs;
+}
+
+.description {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+  line-height: 1.5;
+}
+
+.note {
+  margin: 10px 0 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}

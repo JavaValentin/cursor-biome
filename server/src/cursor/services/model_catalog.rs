@@ -236,6 +236,8 @@ struct Axis {
     cycleable: bool,
     /// `(sent value, display label)`, in catalog order.
     values: Vec<(String, String)>,
+    /// What the provider receives when a boolean axis is on.
+    on_value: String,
     default: String,
 }
 
@@ -261,6 +263,7 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Context size used to trigger conversation compaction.",
             kind: AxisKind::Enum,
             cycleable: false,
+            on_value: String::new(),
             values,
             default,
         });
@@ -284,17 +287,19 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Effort the model uses to generate its response.",
             kind: AxisKind::Enum,
             cycleable: true,
+            on_value: String::new(),
             values,
             default,
         });
     }
 
     if options.fast_enabled {
-        axes.push(boolean_axis(
+        axes.push(boolean_axis_with_value(
             "fast",
             "Fast",
             "Significantly faster but consumes more usage",
             false,
+            &options.fast_value,
         ));
     }
 
@@ -321,6 +326,7 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
                 tooltip: "Sampling temperature sent to the provider.",
                 kind: AxisKind::Enum,
                 cycleable: false,
+                on_value: String::new(),
                 values,
                 default,
             });
@@ -344,6 +350,7 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Upper bound on tokens the model may generate.",
             kind: AxisKind::Enum,
             cycleable: false,
+            on_value: String::new(),
             values,
             default,
         });
@@ -372,6 +379,7 @@ fn plugin_axes() -> Vec<Axis> {
         tooltip: "Context size used to trigger conversation compaction.",
         kind: AxisKind::Enum,
         cycleable: false,
+        on_value: String::new(),
         values: crate::model::DEFAULT_CONTEXTS
             .iter()
             .map(|tokens| (tokens.to_string(), format_token_count(*tokens)))
@@ -384,6 +392,7 @@ fn plugin_axes() -> Vec<Axis> {
         tooltip: "Effort the model uses to generate its response.",
         kind: AxisKind::Enum,
         cycleable: true,
+        on_value: String::new(),
         values: EFFORT_LABELS
             .iter()
             .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
@@ -411,6 +420,18 @@ fn boolean_axis(
     tooltip: &'static str,
     default: bool,
 ) -> Axis {
+    boolean_axis_with_value(id, name, tooltip, default, "true")
+}
+
+/// A boolean toggle whose "on" value is provider-defined (`fast`, `priority`,
+/// `flex`, …). `on_value` is what the provider receives for the on state.
+fn boolean_axis_with_value(
+    id: &'static str,
+    name: &'static str,
+    tooltip: &'static str,
+    default: bool,
+    on_value: &str,
+) -> Axis {
     Axis {
         id,
         name,
@@ -421,6 +442,7 @@ fn boolean_axis(
             ("false".into(), String::new()),
             ("true".into(), name.into()),
         ],
+        on_value: on_value.to_owned(),
         default: default.to_string(),
     }
 }
@@ -489,8 +511,13 @@ pub async fn available_models(
         models: available_models,
     }
     .encode_to_vec();
+    let hide_builtin = registry
+        .store()
+        .model_catalog_settings()
+        .await?
+        .hide_builtin_models;
     match proxy::forward_buffered(&proxy, request).await {
-        Ok(upstream) => merge_response(upstream, local),
+        Ok(upstream) => merge_response(upstream, local, hide_builtin),
         Err(error) => {
             tracing::warn!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
@@ -521,8 +548,13 @@ pub async fn usable_models(
             .collect(),
     }
     .encode_to_vec();
+    let hide_builtin = registry
+        .store()
+        .model_catalog_settings()
+        .await?
+        .hide_builtin_models;
     match proxy::forward_buffered(&proxy, request).await {
-        Ok(upstream) => merge_response(upstream, local),
+        Ok(upstream) => merge_response(upstream, local, hide_builtin),
         Err(error) => {
             tracing::warn!(%error, "Cursor GetUsableModels upstream unavailable; using local catalog");
             Ok(local_response(local))
@@ -618,12 +650,29 @@ fn default_model_nudge_response(
     }
 }
 
-fn merge_response(upstream: proxy::BufferedResponse, extra: Vec<u8>) -> Result<Response<Body>> {
+fn merge_response(
+    upstream: proxy::BufferedResponse,
+    extra: Vec<u8>,
+    hide_builtin: bool,
+) -> Result<Response<Body>> {
     if !upstream.status.is_success() {
         tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected request; using local catalog");
         return Ok(local_response(extra));
     }
     let (framed, payload) = unary_payload(&upstream.body)?;
+    // "Hide built-in models" means exactly that: publish only this gateway's
+    // models, dropping everything the Cursor account would otherwise list.
+    if hide_builtin {
+        return Ok(if framed {
+            let mut body = BytesMut::with_capacity(5 + extra.len());
+            body.put_u8(0);
+            body.put_u32(extra.len() as u32);
+            body.extend_from_slice(&extra);
+            upstream.with_body(body.freeze())
+        } else {
+            upstream.with_body(Bytes::from(extra))
+        });
+    }
     let body = if framed {
         let mut merged = BytesMut::with_capacity(5 + payload.len() + extra.len());
         merged.put_u8(0);
@@ -670,7 +719,13 @@ fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
 fn available_model(model: &ModelConfig) -> AvailableModel {
     let axes = model_axes(model);
     let tooltip = model_tooltip(model);
-    let variants = model_variants(&model.model_hash, &model.display_name, &tooltip, &axes);
+    let variants = model_variants(
+        &model.model_hash,
+        &model.display_name,
+        &tooltip,
+        &axes,
+        model.popup_options.verbose_variant_names,
+    );
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -769,11 +824,14 @@ fn model_variants(
     display_name: &str,
     tooltip: &TooltipData,
     axes: &[Axis],
+    verbose_names: bool,
 ) -> Vec<ModelVariant> {
     let combinations = axis_combinations(axes);
     combinations
         .into_iter()
-        .map(|selection| model_variant(name, display_name, tooltip, axes, &selection))
+        .map(|selection| {
+            model_variant(name, display_name, tooltip, axes, &selection, verbose_names)
+        })
         .collect()
 }
 
@@ -800,6 +858,7 @@ fn model_variant(
     tooltip: &TooltipData,
     axes: &[Axis],
     selection: &[(&'static str, String)],
+    verbose_names: bool,
 ) -> ModelVariant {
     let is_default = axes.iter().all(|axis| {
         selection
@@ -823,6 +882,11 @@ fn model_variant(
         if !label.is_empty() {
             suffix.push(label);
         }
+    }
+    if !verbose_names {
+        // Compact mode: the picker shows only the model name, so a long
+        // "Fable 5.2 Extra High Fast" label never crowds the list.
+        suffix.clear();
     }
     let suffix = suffix.join(" ");
     let display_name = if suffix.is_empty() {
@@ -863,9 +927,30 @@ fn model_variant(
     }
 }
 
+/// Builds the model-card description Cursor renders in its popup.
+///
+/// The user-authored note leads, followed by the facts Cursor normally shows
+/// for its own models (context window, reasoning level, upstream id).
 fn model_tooltip(model: &ModelConfig) -> TooltipData {
+    let mut lines: Vec<String> = Vec::new();
+    let note = model.tooltip_data.trim();
+    if !note.is_empty() {
+        lines.push(note.to_owned());
+    }
+    if let Some(context) = model.context_window_tokens {
+        lines.push(format!("{} context window", format_token_count(context)));
+    }
+    if let Some(effort) = saved_effort(model) {
+        lines.push(format!("Effort: {}", effort_label(&effort)));
+    }
+    if model.model_id != model.display_name && !model.model_id.trim().is_empty() {
+        lines.push(format!("Model: {}", model.model_id));
+    }
     TooltipData {
-        markdown_content: Some(model.tooltip_data.clone()),
+        markdown_content: Some(lines.join(
+            "  
+",
+        )),
     }
 }
 
@@ -875,7 +960,7 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
     };
     // Plugin models share the host's default axes; plugins do not declare them.
     let axes = plugin_axes();
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, &axes);
+    let variants = model_variants(&model.id, &model.display_name, &tooltip, &axes, true);
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -1082,7 +1167,7 @@ mod tests {
     fn every_published_variant_uses_values_the_axis_offers() {
         let model = model();
         let axes = model_axes(&model);
-        for variant in model_variants("hash", "Model", &model_tooltip(&model), &axes) {
+        for variant in model_variants("hash", "Model", &model_tooltip(&model), &axes, true) {
             for parameter in &variant.parameter_values {
                 let axis = axes
                     .iter()
@@ -1104,7 +1189,7 @@ mod tests {
     fn exactly_one_variant_is_the_default_selection() {
         let model = model();
         let axes = model_axes(&model);
-        let variants = model_variants("hash", "Model", &model_tooltip(&model), &axes);
+        let variants = model_variants("hash", "Model", &model_tooltip(&model), &axes, true);
         let defaults = variants
             .iter()
             .filter(|variant| variant.is_default_non_max_config == Some(true))

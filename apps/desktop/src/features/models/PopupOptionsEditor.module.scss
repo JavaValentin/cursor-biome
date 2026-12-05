@@ -168,3 +168,16 @@
   color: var(--vscode-descriptionForeground);
   font-size: type.$font-size-2xs;
 }
+
+.inlineField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}
+
+.fieldHint {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}

@@ -14,6 +14,7 @@ const COMMIT_SETTINGS_KEY: &str = "commit_settings";
 const CURSOR_TAKEOVER_ENABLED_KEY: &str = "cursor_takeover_enabled";
 const PRICING_SETTINGS_KEY: &str = "token_pricing";
 const EXTERNAL_API_SETTINGS_KEY: &str = "external_api";
+const MODEL_CATALOG_SETTINGS_KEY: &str = "model_catalog";
 
 /// Embedded default system prompts for commit message generation.
 pub const DEFAULT_COMMIT_PROMPT_ZH_CN: &str = include_str!("../../prompt/cursor/commit/zh-CN.md");
@@ -79,6 +80,15 @@ pub enum TabMode {
 pub struct TabSettings {
     pub mode: TabMode,
     pub address: String,
+}
+
+/// Controls what Cursor's model picker lists.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ModelCatalogSettings {
+    /// When true, only this gateway's models are published; Cursor's built-in
+    /// models are removed from the picker.
+    #[serde(default)]
+    pub hide_builtin_models: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -464,6 +474,32 @@ impl Store {
             "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
         )
         .bind(DESKTOP_SETTINGS_KEY)
+        .bind(value_json)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn model_catalog_settings(&self) -> Result<ModelCatalogSettings> {
+        let value = sqlx::query_scalar::<_, String>(
+            "SELECT value_json FROM service_settings WHERE setting_key = ?",
+        )
+        .bind(MODEL_CATALOG_SETTINGS_KEY)
+        .fetch_optional(&self.pool)
+        .await?;
+        value
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .unwrap_or_else(|| Ok(ModelCatalogSettings::default()))
+    }
+
+    pub async fn set_model_catalog_settings(&self, settings: ModelCatalogSettings) -> Result<()> {
+        let value_json = serde_json::to_string(&settings)?;
+        let _write = self.writes.lock().await;
+        sqlx::query(
+            "INSERT INTO service_settings(setting_key, value_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(MODEL_CATALOG_SETTINGS_KEY)
         .bind(value_json)
         .bind(now_ms())
         .execute(&self.pool)

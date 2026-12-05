@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-/// Effort levels in provider order. Cursor labels `xhigh` as "Extra High".
+/// Effort levels offered by default, in provider order. Cursor labels `xhigh`
+/// as "Extra High". Models may declare their own list instead.
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Context windows offered by default, in ascending order.
@@ -40,6 +41,11 @@ pub struct PopupOptions {
     pub efforts: Vec<String>,
 
     pub fast_enabled: bool,
+    /// Value sent for the Fast control (e.g. `fast`, `priority`, `flex`).
+    pub fast_value: String,
+    /// When false, variant names stay short (`Model`) instead of appending the
+    /// selected values (`Model Extra High Fast`).
+    pub verbose_variant_names: bool,
 
     pub temperature_enabled: bool,
     /// Sent when Cursor does not override it.
@@ -68,6 +74,8 @@ impl Default for PopupOptions {
                 .map(|value| (*value).to_owned())
                 .collect(),
             fast_enabled: true,
+            fast_value: "fast".into(),
+            verbose_variant_names: true,
             temperature_enabled: false,
             temperature_default: None,
             temperature_options: DEFAULT_TEMPERATURE_OPTIONS.to_vec(),
@@ -92,12 +100,21 @@ impl PopupOptions {
             ));
         }
 
+        // Effort values are provider-defined: OpenAI-style `low`..`max`,
+        // Anthropic levels, or a vendor's own tokens. Accept any non-empty,
+        // shell-safe word rather than forcing a fixed list.
         let mut efforts = Vec::new();
         for effort in self.efforts {
             let effort = effort.trim().to_ascii_lowercase();
-            if !EFFORT_LEVELS.contains(&effort.as_str()) {
+            if effort.is_empty() {
+                continue;
+            }
+            if !effort
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
                 return Err(Error::Config(format!(
-                    "unsupported reasoning effort: {effort}"
+                    "invalid reasoning effort value: {effort}"
                 )));
             }
             if !efforts.contains(&effort) {
@@ -151,6 +168,8 @@ impl PopupOptions {
             effort_enabled: self.effort_enabled,
             efforts,
             fast_enabled: self.fast_enabled,
+            fast_value: normalize_fast_value(&self.fast_value),
+            verbose_variant_names: self.verbose_variant_names,
             temperature_enabled,
             temperature_default,
             temperature_options: if temperature_enabled {
@@ -201,6 +220,19 @@ pub fn supports_reasoning_toggle(provider: super::ProviderType) -> bool {
         provider,
         super::ProviderType::OpenAiResponses | super::ProviderType::Anthropic
     )
+}
+
+fn normalize_fast_value(value: &str) -> String {
+    let value = value.trim().to_ascii_lowercase();
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        "fast".into()
+    } else {
+        value
+    }
 }
 
 fn ascending_unique(values: Vec<u64>, label: &str) -> Result<Vec<u64>> {
@@ -311,13 +343,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_effort() {
+    fn accepts_model_specific_effort_levels() {
+        let options = PopupOptions {
+            efforts: vec!["turbo".into(), "Minimum".into(), "ultra-high".into()],
+            ..PopupOptions::default()
+        }
+        .normalize(ProviderType::OpenAiResponses)
+        .expect("custom levels are allowed");
+        assert_eq!(options.efforts, vec!["turbo", "minimum", "ultra-high"]);
+    }
+
+    #[test]
+    fn rejects_effort_values_with_unsafe_characters() {
         let result = PopupOptions {
-            efforts: vec!["turbo".into()],
+            efforts: vec!["high;rm -rf".into()],
             ..PopupOptions::default()
         }
         .normalize(ProviderType::OpenAiResponses);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fast_value_falls_back_when_blank() {
+        let options = PopupOptions {
+            fast_value: "  ".into(),
+            ..PopupOptions::default()
+        }
+        .normalize(ProviderType::OpenAiResponses)
+        .unwrap();
+        assert_eq!(options.fast_value, "fast");
     }
 
     #[test]

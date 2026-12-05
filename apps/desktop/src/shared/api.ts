@@ -12,6 +12,8 @@ export interface PopupOptions {
   effort_enabled: boolean;
   efforts: string[];
   fast_enabled: boolean;
+  fast_value: string;
+  verbose_variant_names: boolean;
   temperature_enabled: boolean;
   temperature_default: number | null;
   temperature_options: number[];
@@ -128,6 +130,10 @@ export interface CursorHarnessStatus {
   settings_applied: boolean;
   proxy_url: string | null;
   ca_install_command: string | null;
+}
+
+export interface ModelCatalogSettings {
+  hide_builtin_models: boolean;
 }
 
 export interface PortSettings {
@@ -576,6 +582,8 @@ export const api = {
   setProxySettings: (settings: ProxySettingsInput) => request<ProxySettings>("/settings/proxy", { method: "PUT", body: JSON.stringify(settings) }),
   tabSettings: () => request<TabSettings>("/settings/tab"),
   setTabSettings: (settings: TabSettings) => request<TabSettings>("/settings/tab", { method: "PUT", body: JSON.stringify(settings) }),
+  modelCatalogSettings: () => request<ModelCatalogSettings>("/settings/model-catalog"),
+  setModelCatalogSettings: (settings: ModelCatalogSettings) => request<ModelCatalogSettings>("/settings/model-catalog", { method: "PUT", body: JSON.stringify(settings) }),
   desktopSettings: () => request<DesktopSettings>("/settings/desktop"),
   setDesktopSettings: (settings: DesktopSettings) => request<DesktopSettings>("/settings/desktop", { method: "PUT", body: JSON.stringify(settings) }),
   commitSettings: (locale: Locale) => request<CommitSettingsView>("/settings/commit", { headers: { "accept-language": locale } }),

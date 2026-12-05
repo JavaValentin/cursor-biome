@@ -410,6 +410,7 @@ function sanitizePopupOptions(draft: CursorModelDraft): ModelInput["popup_option
 
   return {
     ...options,
+    fast_value: /^[a-z0-9._-]+$/i.test(options.fast_value.trim()) ? options.fast_value.trim().toLowerCase() : "fast",
     contexts,
     efforts,
     temperature_enabled: supportsTemperature && options.temperature_enabled && temperatureOptions.length > 0,
