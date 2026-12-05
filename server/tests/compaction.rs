@@ -122,12 +122,16 @@ async fn summarize_replaces_model_history_and_preserves_cursor_history() {
     assert!(compacted_state.turns.starts_with(&old_turns));
     assert_eq!(compacted_state.turns.len(), old_turns.len() + 1);
     assert_eq!(compacted_state.self_summary_count, 1);
-    let summary_id = compacted_state.summary.as_ref().unwrap();
-    let summary = pb::ConversationSummary::decode(compacted.blobs[summary_id].as_slice()).unwrap();
+    // The summary/archive fields are nested messages carrying the blob id in
+    // their text field, so decode the referenced blob from that id.
+    let summary_ref = compacted_state.summary.as_ref().unwrap();
+    let summary_key = hex::decode(&summary_ref.summary).unwrap();
+    let summary = pb::ConversationSummary::decode(compacted.blobs[summary_key.as_slice()].as_slice()).unwrap();
     assert_eq!(summary.summary, "Durable summary");
-    let archive_id = compacted_state.summary_archive.as_ref().unwrap();
+    let archive_ref = compacted_state.summary_archive.as_ref().unwrap();
+    let archive_key = hex::decode(&archive_ref.summary).unwrap();
     let archive =
-        pb::ConversationSummaryArchive::decode(compacted.blobs[archive_id].as_slice()).unwrap();
+        pb::ConversationSummaryArchive::decode(compacted.blobs[archive_key.as_slice()].as_slice()).unwrap();
     assert_eq!(archive.summary, "Durable summary");
     assert_eq!(archive.window_tail, 0);
     assert_eq!(archive.summarized_messages, old_roots[1..]);

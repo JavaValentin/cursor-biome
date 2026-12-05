@@ -288,4 +288,42 @@ mod tests {
         let plan = run.conversation_state.unwrap().plan.unwrap();
         assert_eq!(plan.plan, "1. investigate");
     }
+
+    /// Cursor sends conversation summary/archive as nested messages. Decoding
+    /// them as bytes rejected every run on a conversation that had compacted.
+    #[test]
+    fn nested_summary_and_archive_decode() {
+        let state = agent::ConversationStateStructure {
+            summary: Some(agent::ConversationSummary {
+                summary: "compacted".into(),
+            }),
+            summary_archive: Some(agent::ConversationSummaryArchive {
+                summary: "archive".into(),
+                window_tail: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let request = agent::AgentRunRequest {
+            conversation_state: Some(state),
+            requested_model: Some(agent::RequestedModel {
+                model_id: "m".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let message = agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::RunRequest(request)),
+        };
+        let wire = append("", message.encode_to_vec());
+        let decoded = decode(&wire).expect("compacted conversation must decode");
+        let agent::agent_client_message::Message::RunRequest(run) =
+            decoded.message.message.unwrap()
+        else {
+            panic!("expected a run request")
+        };
+        let state = run.conversation_state.unwrap();
+        assert_eq!(state.summary.unwrap().summary, "compacted");
+        assert_eq!(state.summary_archive.unwrap().window_tail, 2);
+    }
 }

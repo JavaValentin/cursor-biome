@@ -73,8 +73,17 @@ impl CheckpointBuilder {
         self.base.turns = turn_ids.iter().map(|id| id.as_bytes().to_vec()).collect();
         self.base.pending_tool_calls.clear();
         self.base.mode = Some(mode);
-        self.base.summary = Some(summary_id.as_bytes().to_vec());
-        self.base.summary_archive = Some(archive_id.as_bytes().to_vec());
+        // These fields are nested messages, so the blob reference travels in
+        // their text field rather than as raw bytes.
+        self.base.summary = Some(pb::ConversationSummary {
+            summary: hex::encode(summary_id.as_bytes()),
+        });
+        self.base.summary_archive = Some(pb::ConversationSummaryArchive {
+            summarized_messages: Vec::new(),
+            summary: hex::encode(archive_id.as_bytes()),
+            window_tail: 0,
+            summary_message: Vec::new(),
+        });
         if !self
             .base
             .summary_archives
