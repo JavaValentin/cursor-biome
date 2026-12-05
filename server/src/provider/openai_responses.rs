@@ -380,8 +380,11 @@ fn apply_model(
     if let Some(temperature) = model.temperature {
         object.insert("temperature".into(), json!(temperature));
     }
-    if model.latency == ModelLatency::Fast {
-        object.insert("service_tier".into(), json!("fast"));
+    if let ModelLatency::Fast(tier) = &model.latency {
+        object.insert(
+            "service_tier".into(),
+            json!(if tier.is_empty() { "fast" } else { tier }),
+        );
     }
     Ok(())
 }

@@ -232,8 +232,11 @@ fn apply_model(
     if let Some(temperature) = model.temperature {
         object.insert("temperature".into(), json!(temperature));
     }
-    if model.latency == ModelLatency::Fast {
-        object.insert("service_tier".into(), json!("fast"));
+    if let ModelLatency::Fast(tier) = &model.latency {
+        object.insert(
+            "service_tier".into(),
+            json!(if tier.is_empty() { "fast" } else { tier }),
+        );
     }
     Ok(())
 }
@@ -476,7 +479,7 @@ mod tests {
         model.temperature = Some(0.35);
         model.reasoning.effort = Some("xhigh".into());
         model.max_output_tokens = Some(32_000);
-        model.latency = ModelLatency::Fast;
+        model.latency = ModelLatency::Fast("fast".into());
         let mut body = json!({"model": "gpt-test", "messages": []});
 
         apply_model(&mut body, &model, None).expect("applies");
@@ -484,6 +487,28 @@ mod tests {
         assert_eq!(body["temperature"], json!(0.35));
         assert_eq!(body["reasoning_effort"], json!("xhigh"));
         assert_eq!(body["max_completion_tokens"], json!(32_000));
+        assert_eq!(body["service_tier"], json!("fast"));
+    }
+
+    #[test]
+    fn a_configured_fast_value_is_sent_verbatim() {
+        let mut model = crate::model::ModelSpec::new("gpt-test");
+        model.latency = ModelLatency::Fast("priority".into());
+        let mut body = json!({"model": "gpt-test", "messages": []});
+
+        apply_model(&mut body, &model, None).expect("applies");
+
+        assert_eq!(body["service_tier"], json!("priority"));
+    }
+
+    #[test]
+    fn an_empty_fast_value_falls_back_to_fast() {
+        let mut model = crate::model::ModelSpec::new("gpt-test");
+        model.latency = ModelLatency::Fast(String::new());
+        let mut body = json!({"model": "gpt-test", "messages": []});
+
+        apply_model(&mut body, &model, None).expect("applies");
+
         assert_eq!(body["service_tier"], json!("fast"));
     }
 

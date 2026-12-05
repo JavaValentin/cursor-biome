@@ -30,9 +30,10 @@ pub fn llm_request(invocation: &ModelInvocation) -> Result<serde_json::Value> {
             "enabled": request.model.reasoning.enabled,
             "effort": request.model.reasoning.effort,
         },
-        "latency": match request.model.latency {
-            ModelLatency::Fast => "fast",
-            _ => "standard",
+        "latency": match &request.model.latency {
+            ModelLatency::Fast(value) if !value.is_empty() => value.clone(),
+            ModelLatency::Fast(_) => "fast".to_owned(),
+            ModelLatency::Standard => "standard".to_owned(),
         },
         "maxOutputTokens": request.model.max_output_tokens,
         "cacheKey": invocation.conversation_id,

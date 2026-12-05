@@ -114,7 +114,7 @@ fn from_requested(
             }
             "fast" => {
                 if parse_bool(parameter)? {
-                    spec.latency = ModelLatency::Fast;
+                    spec.latency = ModelLatency::Fast(String::new());
                 }
             }
             "context" => {
@@ -223,7 +223,7 @@ mod tests {
 
         assert_eq!(spec.context_window_tokens, Some(500_000));
         assert_eq!(spec.reasoning.effort.as_deref(), Some("xhigh"));
-        assert_eq!(spec.latency, ModelLatency::Fast);
+        assert!(matches!(spec.latency, ModelLatency::Fast(_)));
         assert_eq!(spec.temperature, Some(0.35));
         assert_eq!(spec.max_output_tokens, Some(32_000));
         assert!(spec.reasoning_explicit);

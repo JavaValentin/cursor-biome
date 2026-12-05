@@ -232,8 +232,12 @@ impl ModelConfig {
             }
         }
 
+        // Fast is a provider tier: Cursor sends true/false, and the model's
+        // configured value decides what the provider actually receives.
         if !options.fast_enabled {
             model.latency = ModelLatency::Standard;
+        } else if matches!(model.latency, ModelLatency::Fast(_)) {
+            model.latency = ModelLatency::Fast(options.fast_value.clone());
         }
 
         if options.temperature_enabled {
@@ -517,11 +521,12 @@ pub struct ReasoningSpec {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
 pub enum ModelLatency {
     #[default]
     Standard,
-    Fast,
+    /// A provider-defined "faster" tier. The string is what gets sent, so
+    /// vendors that call it `priority` or `flex` work without a code change.
+    Fast(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

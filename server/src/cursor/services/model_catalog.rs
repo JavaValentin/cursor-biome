@@ -236,8 +236,6 @@ struct Axis {
     cycleable: bool,
     /// `(sent value, display label)`, in catalog order.
     values: Vec<(String, String)>,
-    /// What the provider receives when a boolean axis is on.
-    on_value: String,
     default: String,
 }
 
@@ -263,7 +261,6 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Context size used to trigger conversation compaction.",
             kind: AxisKind::Enum,
             cycleable: false,
-            on_value: String::new(),
             values,
             default,
         });
@@ -287,7 +284,6 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Effort the model uses to generate its response.",
             kind: AxisKind::Enum,
             cycleable: true,
-            on_value: String::new(),
             values,
             default,
         });
@@ -326,7 +322,6 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
                 tooltip: "Sampling temperature sent to the provider.",
                 kind: AxisKind::Enum,
                 cycleable: false,
-                on_value: String::new(),
                 values,
                 default,
             });
@@ -350,7 +345,6 @@ fn model_axes(model: &ModelConfig) -> Vec<Axis> {
             tooltip: "Upper bound on tokens the model may generate.",
             kind: AxisKind::Enum,
             cycleable: false,
-            on_value: String::new(),
             values,
             default,
         });
@@ -379,7 +373,6 @@ fn plugin_axes() -> Vec<Axis> {
         tooltip: "Context size used to trigger conversation compaction.",
         kind: AxisKind::Enum,
         cycleable: false,
-        on_value: String::new(),
         values: crate::model::DEFAULT_CONTEXTS
             .iter()
             .map(|tokens| (tokens.to_string(), format_token_count(*tokens)))
@@ -392,7 +385,6 @@ fn plugin_axes() -> Vec<Axis> {
         tooltip: "Effort the model uses to generate its response.",
         kind: AxisKind::Enum,
         cycleable: true,
-        on_value: String::new(),
         values: EFFORT_LABELS
             .iter()
             .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
@@ -430,7 +422,7 @@ fn boolean_axis_with_value(
     name: &'static str,
     tooltip: &'static str,
     default: bool,
-    on_value: &str,
+    _on_value: &str,
 ) -> Axis {
     Axis {
         id,
@@ -442,7 +434,6 @@ fn boolean_axis_with_value(
             ("false".into(), String::new()),
             ("true".into(), name.into()),
         ],
-        on_value: on_value.to_owned(),
         default: default.to_string(),
     }
 }

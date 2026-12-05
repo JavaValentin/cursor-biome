@@ -221,7 +221,7 @@ async fn start_recorder(
             model_id: model_id.into(),
             display_name: display_name.into(),
             reasoning_effort: invocation.request.model.reasoning.effort.clone(),
-            fast: invocation.request.model.latency == ModelLatency::Fast,
+            fast: matches!(invocation.request.model.latency, ModelLatency::Fast(_)),
             message_count: invocation.request.history.len(),
             tool_count: invocation.request.prompt.tools.len(),
             detailed: false,
