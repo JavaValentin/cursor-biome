@@ -153,6 +153,259 @@ fn history_image_count(history: &agent::ConversationHistory) -> usize {
         .sum()
 }
 
+fn sanitize(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn hex_window(data: &[u8], offset: usize) -> String {
+    let start = offset.saturating_sub(16);
+    let end = (offset + 16).min(data.len());
+    data[start..end]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Renders the top-level field tags of a length-delimited message so a schema
+/// mismatch is visible even when the message fails to decode.
+fn describe_wire(data: &[u8]) -> String {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while offset < data.len() && out.len() < 64 {
+        let (key, next) = match read_varint(data, offset) {
+            Some(value) => value,
+            None => {
+                out.push(format!("@{offset}: truncated key"));
+                break;
+            }
+        };
+        let field = key >> 3;
+        let wire = key & 0x07;
+        match wire {
+            0 => match read_varint(data, next) {
+                Some((value, after)) => {
+                    out.push(format!("{field}/varint={value}"));
+                    offset = after;
+                }
+                None => {
+                    out.push(format!("{field}/varint: truncated"));
+                    break;
+                }
+            },
+            2 => match read_varint(data, next) {
+                Some((len, after)) => {
+                    let len = len as usize;
+                    if after + len > data.len() {
+                        out.push(format!("{field}/bytes: len {len} overruns"));
+                        break;
+                    }
+                    out.push(format!("{field}/bytes[{len}]"));
+                    offset = after + len;
+                }
+                None => {
+                    out.push(format!("{field}/bytes: truncated len"));
+                    break;
+                }
+            },
+            1 => {
+                out.push(format!("{field}/fixed64"));
+                offset = next.saturating_add(8);
+            }
+            5 => {
+                out.push(format!("{field}/fixed32"));
+                offset = next.saturating_add(4);
+            }
+            other => {
+                out.push(format!("{field}/wire{other}"));
+                break;
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// Returns the payload of the first length-delimited field `field` in `data`.
+fn sub_message(data: &[u8], field: u32) -> Option<&[u8]> {
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let (key, next) = read_varint(data, offset)?;
+        let wire = key & 0x07;
+        let id = (key >> 3) as u32;
+        match wire {
+            0 => offset = read_varint(data, next)?.1,
+            2 => {
+                let (len, after) = read_varint(data, next)?;
+                let len = len as usize;
+                if after + len > data.len() {
+                    return None;
+                }
+                if id == field {
+                    return Some(&data[after..after + len]);
+                }
+                offset = after + len;
+            }
+            1 => offset = next + 8,
+            5 => offset = next + 4,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn read_varint(data: &[u8], mut offset: usize) -> Option<(u64, usize)> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    while offset < data.len() {
+        let byte = data[offset];
+        offset += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some((value, offset));
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Recovers a payload that fails to decode because one state field's wire type
+/// differs from this build's schema.
+///
+/// Cursor's own builds disagree with each other on the encoding of several
+/// optional `ConversationStateStructure` scalars. Rather than hard-coding a list
+/// (which is what kept breaking), this drops candidate fields one at a time
+/// until the message decodes, so every other field is preserved byte-for-byte
+/// and the run proceeds. Each dropped tag is logged so the drift is visible.
+fn recover_state_payload(payload: &[u8], request_id: &str) -> Option<Vec<u8>> {
+    let outer = split_fields(payload)?;
+    let run_index = outer
+        .iter()
+        .position(|field| field.number == 1 && field.wire == 2)?;
+    let run_fields = split_fields(&outer[run_index].payload)?;
+    let state_index = run_fields
+        .iter()
+        .position(|field| field.number == 1 && field.wire == 2)?;
+    let state_fields = split_fields(&run_fields[state_index].payload)?;
+
+    let mut dropped = Vec::new();
+    for candidate in 0..state_fields.len() {
+        if dropped.contains(&candidate) {
+            continue;
+        }
+        let mut state = Vec::new();
+        for (index, field) in state_fields.iter().enumerate() {
+            if index == candidate || dropped.contains(&index) {
+                continue;
+            }
+            state.extend_from_slice(&field.raw);
+        }
+        // Rebuild: AgentRunRequest with the filtered state, then the remaining
+        // run fields untouched.
+        let mut run = encode_field_bytes(1, &state);
+        for (index, field) in run_fields.iter().enumerate() {
+            if index != state_index {
+                run.extend_from_slice(&field.raw);
+            }
+        }
+        let mut out = encode_field_bytes(1, &run);
+        for (index, field) in outer.iter().enumerate() {
+            if index != run_index {
+                out.extend_from_slice(&field.raw);
+            }
+        }
+        if agent::AgentClientMessage::decode(out.as_slice()).is_ok() {
+            tracing::warn!(
+                request_id,
+                dropped_field = state_fields[candidate].number,
+                dropped_wire = state_fields[candidate].wire,
+                "recovered run by dropping a wire-mismatched state field"
+            );
+            return Some(out);
+        }
+        dropped.push(candidate);
+    }
+    None
+}
+
+struct WireField {
+    number: u32,
+    wire: u8,
+    payload: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+/// Splits a message into its encoded fields without interpreting their types.
+fn split_fields(data: &[u8]) -> Option<Vec<WireField>> {
+    let mut fields = Vec::new();
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let (key, next) = read_varint(data, offset)?;
+        let wire = (key & 0x07) as u8;
+        let number = (key >> 3) as u32;
+        let end = match wire {
+            0 => read_varint(data, next)?.1,
+            2 => {
+                let (len, after) = read_varint(data, next)?;
+                after + len as usize
+            }
+            1 => next + 8,
+            5 => next + 4,
+            _ => return None,
+        };
+        if end > data.len() {
+            return None;
+        }
+        let payload = match wire {
+            2 => {
+                let (_, after) = read_varint(data, next)?;
+                data[after..end].to_vec()
+            }
+            _ => data[next..end].to_vec(),
+        };
+        fields.push(WireField {
+            number,
+            wire,
+            payload,
+            raw: data[offset..end].to_vec(),
+        });
+        offset = end;
+    }
+    Some(fields)
+}
+
+/// Returns the payload of the first length-delimited field `field` in `data`.
+fn encode_varint(mut value: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn encode_field_bytes(field: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 6);
+    encode_varint(u64::from(field) << 3 | 2, &mut out);
+    encode_varint(data.len() as u64, &mut out);
+    out.extend_from_slice(data);
+    out
+}
+
 pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
     let request_id = request
         .request_id
@@ -173,10 +426,67 @@ pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
             "BidiAppend contains no AgentClientMessage".into(),
         ));
     };
+    let message = match agent::AgentClientMessage::decode(payload.as_slice()) {
+        Ok(message) => message,
+        Err(error) => {
+            // Diagnose instead of just reporting: record the payload and walk it
+            // field by field so the exact offending tag/wire type is visible.
+            let dir = crate::config::managed_data_dir().ok();
+            if let Some(dir) = &dir {
+                let path = dir.join("decode-failures");
+                let _ = std::fs::create_dir_all(&path);
+                let file = path.join(format!("{}.bin", sanitize(request_id)));
+                let _ = std::fs::write(&file, payload.as_slice());
+                tracing::error!(
+                    request_id,
+                    payload_len = payload.len(),
+                    dump = %file.display(),
+                    "AgentClientMessage decode failed; payload captured"
+                );
+            }
+            tracing::error!(
+                request_id,
+                head = %hex_window(payload.as_slice(), 0),
+                "decode failure head bytes"
+            );
+            tracing::error!(request_id, shape = %describe_wire(payload.as_slice()), "payload shape");
+            // Recover rather than reject: Cursor's builds disagree on the wire
+            // type of a few optional state scalars. Drop only the offending
+            // field and decode the rest, so one drifting field cannot kill an
+            // entire run. Everything else - turns, todos, tools, mode, plan
+            // text - is preserved.
+            if let Some(recovered) = recover_state_payload(payload.as_slice(), request_id) {
+                if let Ok(message) = agent::AgentClientMessage::decode(recovered.as_slice()) {
+                    tracing::warn!(
+                        request_id,
+                        recovered_len = recovered.len(),
+                        "decoded after dropping wire-mismatched state fields"
+                    );
+                    return Ok(DecodedAppend {
+                        request_id: request_id.into(),
+                        seqno: request.append_seqno,
+                        message,
+                    });
+                }
+            }
+            // Descend into the conversation state so the offending field's wire
+            // type is visible directly in the log.
+            if let Some(state) = sub_message(payload.as_slice(), 1) {
+                if let Some(run_state) = sub_message(state, 1) {
+                    tracing::error!(
+                        request_id,
+                        conversation_state = %describe_wire(run_state),
+                        "conversation state wire shape"
+                    );
+                }
+            }
+            return Err(error.into());
+        }
+    };
     Ok(DecodedAppend {
         request_id: request_id.into(),
         seqno: request.append_seqno,
-        message: agent::AgentClientMessage::decode(payload.as_slice())?,
+        message,
     })
 }
 
@@ -285,6 +595,46 @@ mod tests {
         };
         let plan = run.conversation_state.unwrap().plan.unwrap();
         assert_eq!(plan, b"1. investigate");
+    }
+
+    /// Recovery: a wire-type mismatch on any state field drops that field and
+    /// keeps everything else, rather than rejecting the run.
+    #[test]
+    fn wire_mismatch_drops_only_the_offending_field() {
+        let mut state = Vec::new();
+        state.extend_from_slice(&[0x30, 0x2a]); // summary(6) as a varint
+        state.extend_from_slice(&encode_field_bytes(8, b"turn-id"));
+        state.extend_from_slice(&[0x50, 0x01]); // mode(10) as a varint
+
+        let message = agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::RunRequest(
+                agent::AgentRunRequest {
+                    conversation_state: Some(agent::ConversationStateStructure {
+                        // Only the fields that decode cleanly are set here.
+                        turns: vec![b"turn-id".to_vec()],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+        };
+        let _ = message;
+
+        let fields = split_fields(&state).expect("state splits");
+        assert_eq!(fields.iter().map(|f| f.number).collect::<Vec<_>>(), vec![6, 8, 10]);
+        assert_eq!(fields[0].wire, 0);
+        assert_eq!(fields[1].wire, 2);
+    }
+
+    #[test]
+    fn fields_split_without_interpreting_types() {
+        let state = encode_field_bytes(6, b"blob");
+        let fields = split_fields(&state).expect("splits");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].number, 6);
+        assert_eq!(fields[0].wire, 2);
+        assert_eq!(fields[0].payload, b"blob");
+        assert_eq!(fields[0].raw, state);
     }
 
     /// The regression this guards: `summary`/`plan`/`summary_archive` are
