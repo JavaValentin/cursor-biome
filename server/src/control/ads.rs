@@ -316,9 +316,16 @@ pub async fn get(
     let disabled_ad_ids = headers
         .get(DISABLED_AD_IDS_HEADER)
         .and_then(|value| value.to_str().ok());
-    Ok(Json(
-        service.ads(disabled_ad_ids, ad_language(&headers)).await?,
-    ))
+    // Ads are decoration. A failed ad fetch (the upstream has answered 525 for
+    // days) must return an empty runtime, not a 502 that looks like the gateway
+    // is broken.
+    match service.ads(disabled_ad_ids, ad_language(&headers)).await {
+        Ok(runtime) => Ok(Json(runtime)),
+        Err(error) => {
+            tracing::debug!(%error, "advertisement fetch failed; serving no ads");
+            Ok(Json(AdRuntime { slots: Vec::new() }))
+        }
+    }
 }
 
 fn ad_language(headers: &HeaderMap) -> &'static str {

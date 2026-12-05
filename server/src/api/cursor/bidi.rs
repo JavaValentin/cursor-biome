@@ -261,9 +261,7 @@ mod tests {
     #[test]
     fn nested_plan_state_decodes() {
         let state = agent::ConversationStateStructure {
-            plan: Some(agent::ConversationPlan {
-                plan: "1. investigate".into(),
-            }),
+            plan: Some(b"1. investigate".to_vec()),
             mode: Some(agent::AgentMode::Agent as i32),
             ..Default::default()
         };
@@ -286,7 +284,40 @@ mod tests {
             panic!("expected a run request");
         };
         let plan = run.conversation_state.unwrap().plan.unwrap();
-        assert_eq!(plan.plan, "1. investigate");
+        assert_eq!(plan, b"1. investigate");
+    }
+
+    /// The regression this guards: `summary`/`plan`/`summary_archive` are
+    /// opaque bytes in Cursor's descriptor. When they were declared as nested
+    /// messages, prost tried to parse arbitrary blob bytes as a message and
+    /// rejected every run with `invalid wire type`. Any byte payload must decode.
+    #[test]
+    fn arbitrary_state_blobs_decode() {
+        for payload in [
+            vec![0x08u8, 0x96, 0x01],           // varint bytes: invalid as a message
+            vec![0xff, 0xff, 0xff, 0xff],       // misc
+            vec![0x3d, 0x00, 0x00, 0x80, 0x3f], // a fixed32 float
+        ] {
+            let state = agent::ConversationStateStructure {
+                summary: Some(payload.clone()),
+                plan: Some(payload.clone()),
+                summary_archive: Some(payload),
+                ..Default::default()
+            };
+            let request = agent::AgentRunRequest {
+                conversation_state: Some(state),
+                requested_model: Some(agent::RequestedModel {
+                    model_id: "m".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let message = agent::AgentClientMessage {
+                message: Some(agent::agent_client_message::Message::RunRequest(request)),
+            };
+            let wire = append("", message.encode_to_vec());
+            decode(&wire).expect("arbitrary state blobs must not reject the run");
+        }
     }
 
     /// Cursor sends conversation summary/archive as nested messages. Decoding
@@ -294,14 +325,8 @@ mod tests {
     #[test]
     fn nested_summary_and_archive_decode() {
         let state = agent::ConversationStateStructure {
-            summary: Some(agent::ConversationSummary {
-                summary: "compacted".into(),
-            }),
-            summary_archive: Some(agent::ConversationSummaryArchive {
-                summary: "archive".into(),
-                window_tail: 2,
-                ..Default::default()
-            }),
+            summary: Some(b"compacted".to_vec()),
+            summary_archive: Some(b"archive".to_vec()),
             ..Default::default()
         };
         let request = agent::AgentRunRequest {
@@ -323,7 +348,9 @@ mod tests {
             panic!("expected a run request")
         };
         let state = run.conversation_state.unwrap();
-        assert_eq!(state.summary.unwrap().summary, "compacted");
-        assert_eq!(state.summary_archive.unwrap().window_tail, 2);
+        assert_eq!(state.summary.unwrap(), b"compacted");
+        // Arbitrary bytes, exactly as Cursor sends them: a schema that treated
+        // this field as a message rejected them with a wire-type error.
+        assert_eq!(state.summary_archive.unwrap(), b"archive");
     }
 }
