@@ -476,12 +476,23 @@ fn format_value(value: f64) -> String {
     }
 }
 
+/// `group_name` sentinel used by the desktop to disable a model without
+/// deleting its configuration.
+const DISABLED_GROUP: &str = "__disabled__";
+
+fn enabled_models(models: Vec<ModelConfig>) -> Vec<ModelConfig> {
+    models
+        .into_iter()
+        .filter(|model| model.group_name.as_deref() != Some(DISABLED_GROUP))
+        .collect()
+}
+
 pub async fn available_models(
     State(registry): State<TransportRegistry>,
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = enabled_models(registry.store().models().await?);
     let plugin_models = match registry.plugins() {
         Some(plugins) => plugins.configured_models().await,
         None => Vec::new(),
@@ -521,7 +532,7 @@ pub async fn usable_models(
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = enabled_models(registry.store().models().await?);
     let plugin_models = match registry.plugins() {
         Some(plugins) => plugins.configured_models().await,
         None => Vec::new(),

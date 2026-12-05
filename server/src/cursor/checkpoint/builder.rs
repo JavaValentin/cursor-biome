@@ -162,7 +162,11 @@ impl CheckpointBuilder {
         let turn_ids = self.project_turns(mode, presentation).await?;
         let (todo_ids, plan_id) = self.build_derived_state(messages).await?;
         self.base.todos = todo_ids.iter().map(|id| id.as_bytes().to_vec()).collect();
-        self.base.plan = plan_id.as_ref().map(|id| id.as_bytes().to_vec());
+        // `plan` is a nested message, so the blob reference is carried in its
+        // single string field rather than as raw bytes.
+        self.base.plan = plan_id.as_ref().map(|id| pb::ConversationPlan {
+            plan: hex::encode(id.as_bytes()),
+        });
         let communicate_update_states_by_parent_tool_call_id = self
             .parent_tool_call_id
             .as_ref()

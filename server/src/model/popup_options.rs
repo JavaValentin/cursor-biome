@@ -60,6 +60,13 @@ pub struct PopupOptions {
     pub reasoning_enabled: bool,
     /// Whether reasoning is on before the user toggles it.
     pub reasoning_default: bool,
+
+    /// Optional per-model token pricing (USD per 1M tokens). When absent the
+    /// global pricing in Settings is used for cost estimates.
+    #[serde(default)]
+    pub input_per_million: Option<f64>,
+    #[serde(default)]
+    pub output_per_million: Option<f64>,
 }
 
 impl Default for PopupOptions {
@@ -84,6 +91,8 @@ impl Default for PopupOptions {
             max_output_token_options: Vec::new(),
             reasoning_enabled: true,
             reasoning_default: true,
+            input_per_million: None,
+            output_per_million: None,
         }
     }
 }
@@ -186,6 +195,8 @@ impl PopupOptions {
             },
             reasoning_enabled: self.reasoning_enabled && supports_reasoning_toggle(provider),
             reasoning_default: self.reasoning_default,
+            input_per_million: self.input_per_million.filter(|rate| *rate >= 0.0),
+            output_per_million: self.output_per_million.filter(|rate| *rate >= 0.0),
         })
     }
 

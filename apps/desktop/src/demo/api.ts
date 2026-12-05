@@ -86,6 +86,7 @@ let harnessStatus: CursorHarnessStatus = {
   ca_install_command: null,
 };
 
+let modelCatalog = { hide_builtin_models: false };
 let detailed = true;
 let portSettings = { proxy_port: 0, service_port: 0 };
 let externalApiSettings: ExternalApiSettings = { enabled: false, api_key: "" };
@@ -113,7 +114,24 @@ export function installDemoApi() {
 
     if (path === "/promotions") return json({ slots: [] });
     if (path === "/models" && method === "GET") return json(models);
-    if (path === "/models" && method === "POST") return json(models);
+    if (path === "/models" && method === "POST") {
+      const inputs = JSON.parse(typeof body === "string" && body ? body : "{}").models ?? [];
+      const created = inputs.map((input: Record<string, unknown>, index: number) => ({
+        ...createModel({
+          hash: `demo-${Date.now()}-${index}`,
+          order: models.length + index + 1,
+          name: String(input.display_name ?? input.model_id ?? "Model"),
+          type: (input.type === "anthropic" ? "anthropic" : "openai"),
+          url: String(input.base_url ?? "https://api.example.com/v1"),
+          modelId: String(input.model_id ?? "model"),
+          endpoint: String(input.openai_endpoint ?? "/v1/responses"),
+        }),
+        ...input,
+        model_hash: `demo-${Date.now()}-${index}`,
+      }));
+      for (const model of created) models.push(model as never);
+      return json(created);
+    }
     if (path === "/models/order") return json(models);
     if (path === "/models/discover") return json({ models: models.map((model) => model.model_id) });
     if (path === "/models/import-v0049" && method === "GET") {
@@ -129,6 +147,10 @@ export function installDemoApi() {
     if (path === "/overview") return json(createOverview(url.searchParams));
     if (path === "/llm-calls") return json(calls);
     if (path.startsWith("/llm-calls/")) return json(createCallDetail(path.slice("/llm-calls/".length)));
+    if (path === "/settings/model-catalog") {
+      if (method === "PUT") modelCatalog = { ...modelCatalog, ...JSON.parse(typeof body === "string" && body ? body : "{}") };
+      return json(modelCatalog);
+    }
     if (path === "/harness/cursor/status") return json(harnessStatus);
     if (path === "/harness/cursor/ca/initialize") return json(harnessStatus);
     if (path === "/harness/cursor/enabled") {

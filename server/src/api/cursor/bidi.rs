@@ -254,4 +254,38 @@ mod tests {
         let decoded = decode(&append(&hex_payload, Vec::new())).expect("hex payload decodes");
         assert_eq!(decoded.seqno, 1);
     }
+
+    /// Cursor sends `conversation_state.plan` as a nested ConversationPlan
+    /// message. Decoding it as bytes rejected every plan-mode run with
+    /// "invalid wire type: SixtyFourBit".
+    #[test]
+    fn nested_plan_state_decodes() {
+        let state = agent::ConversationStateStructure {
+            plan: Some(agent::ConversationPlan {
+                plan: "1. investigate".into(),
+            }),
+            mode: Some(agent::AgentMode::Agent as i32),
+            ..Default::default()
+        };
+        let request = agent::AgentRunRequest {
+            conversation_state: Some(state),
+            requested_model: Some(agent::RequestedModel {
+                model_id: "m".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let message = agent::AgentClientMessage {
+            message: Some(agent::agent_client_message::Message::RunRequest(request)),
+        };
+        let request = append("", message.encode_to_vec());
+        let decoded = decode(&request).expect("plan state must decode");
+        let agent::agent_client_message::Message::RunRequest(run) =
+            decoded.message.message.unwrap()
+        else {
+            panic!("expected a run request");
+        };
+        let plan = run.conversation_state.unwrap().plan.unwrap();
+        assert_eq!(plan.plan, "1. investigate");
+    }
 }

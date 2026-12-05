@@ -1629,7 +1629,7 @@ message ConversationStateStructure {
   repeated string pending_tool_calls = 4;
   ConversationTokenDetails token_details = 5;
   optional bytes summary = 6;
-  optional bytes plan = 7;
+  optional ConversationPlan plan = 7;
   repeated string previous_workspace_uris = 9;
   optional AgentMode mode = 10;
   optional bytes summary_archive = 11;

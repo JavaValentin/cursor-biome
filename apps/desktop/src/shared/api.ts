@@ -22,6 +22,8 @@ export interface PopupOptions {
   max_output_token_options: number[];
   reasoning_enabled: boolean;
   reasoning_default: boolean;
+  input_per_million: number | null;
+  output_per_million: number | null;
 }
 
 

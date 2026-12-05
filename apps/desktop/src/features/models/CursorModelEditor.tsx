@@ -16,6 +16,8 @@ import styles from "./CursorSettings.module.scss";
 export type CursorModelDraft = {
   providerId: string;
   model: ModelInput;
+  /** Extra model ids to create with the same endpoint, key and settings. */
+  bulkModelIds: string[];
   openAIExtraParamsText: string;
   customHeadersText: string;
   anthropicExtraParamsText: string;
@@ -48,6 +50,7 @@ export const emptyCursorModelDraft = (): CursorModelDraft => ({
     thinking_budget_tokens: null,
     popup_options: defaultPopupOptions("openai"),
   },
+  bulkModelIds: [],
   openAIExtraParamsText: "{}",
   customHeadersText: defaultCustomHeadersText,
   anthropicExtraParamsText: "{}",
@@ -161,7 +164,67 @@ export function CursorModelEditor({ draft, modelOptions, discovering, onChange, 
 
       <FormField label={t("模型名称")} hint={t("可以直接输入模型标识，也可以读取接口返回的模型列表。")}><Combobox ref={modelCombobox} value={draft.model.model_id} options={combinedOptions} placeholder="gpt-5" append={<Button className={styles.discoverButton} disabled={discovering || !canDiscover} onClick={() => void discoverModels()}>{discovering ? t("获取中…") : t("获取模型")}</Button>} onChange={(model_id) => setModel({ model_id, display_name: draft.model.display_name || model_id })} /></FormField>
       <FormField label={t("显示名称")} hint={t("仅用于界面展示，不会改变发送给模型服务的模型名称。")}> <TextInput placeholder={t("例如：主力模型")} value={draft.model.display_name} onChange={(event) => setModel({ display_name: event.target.value })} /></FormField>
-      <FormField className={styles.fullWidth} label={t("备注")} hint={t("显示在 Cursor 模型说明中。")}> <TextInput placeholder={t("请输入模型备注")} value={draft.model.tooltip_data} onChange={(event) => setModel({ tooltip_data: event.target.value })} /></FormField>
+      <div className={`${styles.fullWidth} ${styles.popupSection}`}>
+        <div className={styles.popupSectionHead}>
+          <span className={styles.popupSectionTitle}>{t("批量添加模型")}</span>
+          <span className={styles.popupSectionHint}>{t("同一个服务地址与 API Key 下，一次添加多个模型，共用下面的全部设置。")}</span>
+        </div>
+        <div className={styles.bulkModelRow}>
+          <Button
+            disabled={discovering || !canDiscover}
+            onClick={async () => {
+              if (!await onDiscover()) return;
+              // The discovered list lands in `modelOptions` on the next render;
+              // the button stays available, so selection is a separate step.
+            }}
+          >{discovering ? t("获取中…") : t("获取可用模型列表")}</Button>
+          {modelOptions.length > 0 && <>
+            <span className={styles.fieldHint}>{t("已获取 {count} 个", { count: modelOptions.length })}</span>
+            <button
+              type="button"
+              className={styles.secondaryAction}
+              onClick={() => onChange({ ...draft, bulkModelIds: modelOptions.filter((id) => id !== draft.model.model_id) })}
+            >{t("加入全部")}</button>
+          </>}
+        </div>
+        <div className={styles.chips}>
+          {draft.bulkModelIds.map((id) => <span key={id} className={styles.tokenChip}>
+            {id}
+            <button
+              type="button"
+              aria-label={t("移除 {value}", { value: id })}
+              className={styles.remove}
+              onClick={() => onChange({ ...draft, bulkModelIds: draft.bulkModelIds.filter((value) => value !== id) })}
+            >×</button>
+          </span>)}
+          <input
+            className={styles.addInput}
+            aria-label={t("添加模型 ID")}
+            placeholder={t("输入模型 ID 后回车")}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              const value = event.currentTarget.value.trim();
+              if (!value || draft.bulkModelIds.includes(value) || value === draft.model.model_id) return;
+              onChange({ ...draft, bulkModelIds: [...draft.bulkModelIds, value] });
+              event.currentTarget.value = "";
+            }}
+          />
+        </div>
+        {draft.bulkModelIds.length > 0 && <span className={styles.popupSectionHint}>
+          {t("保存时会额外创建 {count} 个模型，设置与本条一致。", { count: draft.bulkModelIds.length })}
+        </span>}
+      </div>
+
+      <FormField className={styles.fullWidth} label={t("模型说明")} hint={t("显示在 Cursor 模型列表的卡片说明中。会在下方自动附加上下文窗口、强度与上游模型名。")}>
+        <textarea
+          className={styles.descriptionInput}
+          rows={3}
+          placeholder={t("例如：擅长日常编码与长文分析，响应快。")}
+          value={draft.model.tooltip_data}
+          onChange={(event) => setModel({ tooltip_data: event.target.value })}
+        />
+      </FormField>
 
       {/* Context, Effort and Max output are configured once, in the popup
           section below; duplicating them here let the two disagree. */}

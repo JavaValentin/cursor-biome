@@ -60,7 +60,23 @@ function InfoTooltip({ content }: { content: string }) {
 }
 
 export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsData; refreshVersion?: number }) {
-  const { pricing } = useAppStore();
+  const { pricing, models } = useAppStore();
+  // Per-model prices are optional; when any model sets them the estimate uses
+  // the average across configured models instead of the single global rate.
+  const pricedModels = models.filter((model) =>
+    model.popup_options.input_per_million !== null || model.popup_options.output_per_million !== null);
+  const average = (pick: (model: typeof models[number]) => number | null, fallback: number) => {
+    const values = pricedModels
+      .map(pick)
+      .filter((value): value is number => value !== null);
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : fallback;
+  };
+  const effectivePricing = {
+    input_per_million: average((model) => model.popup_options.input_per_million, pricing.input_per_million),
+    output_per_million: average((model) => model.popup_options.output_per_million, pricing.output_per_million),
+    cache_read_per_million: pricing.cache_read_per_million,
+    cache_write_per_million: pricing.cache_write_per_million,
+  };
   const inputTokens = Math.max(0, data.promptTokens - data.cacheReadTokens - data.cacheWriteTokens);
   const outputTokens = Math.max(0, data.tokenUsage - data.promptTokens);
   const defaultCacheHitRate = calculateRate(data.cacheReadTokens, data.cacheReadTokens + inputTokens);
@@ -70,10 +86,10 @@ export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsDat
   );
   const successfulCallRate = calculateRate(data.successfulCalls, data.llmCalls);
   const costs = {
-    input: priceTokens(inputTokens, pricing.input_per_million),
-    output: priceTokens(outputTokens, pricing.output_per_million),
-    cacheRead: priceTokens(data.cacheReadTokens, pricing.cache_read_per_million),
-    cacheWrite: priceTokens(data.cacheWriteTokens, pricing.cache_write_per_million),
+    input: priceTokens(inputTokens, effectivePricing.input_per_million),
+    output: priceTokens(outputTokens, effectivePricing.output_per_million),
+    cacheRead: priceTokens(data.cacheReadTokens, effectivePricing.cache_read_per_million),
+    cacheWrite: priceTokens(data.cacheWriteTokens, effectivePricing.cache_write_per_million),
   };
   const totalCost = costs.input + costs.output + costs.cacheRead + costs.cacheWrite;
   const cacheCost = costs.cacheRead + costs.cacheWrite;
@@ -106,27 +122,29 @@ export function HomeMetrics({ data, refreshVersion = 0 }: { data: HomeMetricsDat
     t("缓存读写已计入提示词侧统计。"),
   ].join("\n");
   const costTooltip = [
-    t("按配置的 Token 价格估算。"),
+    pricedModels.length
+      ? t("按已配置的 {count} 个模型价格估算（取平均）。", { count: pricedModels.length })
+      : t("按配置的 Token 价格估算。"),
     t("缓存统计策略：默认口径（{rate}）", { rate: formatRate(defaultCacheHitRate) }),
     "",
     t("普通输入：{tokens} × ${price}/1M = {cost}", {
       tokens: formatMetricValue(inputTokens),
-      price: pricing.input_per_million,
+      price: effectivePricing.input_per_million,
       cost: formatUSD(costs.input),
     }),
     t("模型输出：{tokens} × ${price}/1M = {cost}", {
       tokens: formatMetricValue(outputTokens),
-      price: pricing.output_per_million,
+      price: effectivePricing.output_per_million,
       cost: formatUSD(costs.output),
     }),
     t("缓存读取：{tokens} × ${price}/1M = {cost}", {
       tokens: formatMetricValue(data.cacheReadTokens),
-      price: pricing.cache_read_per_million,
+      price: effectivePricing.cache_read_per_million,
       cost: formatUSD(costs.cacheRead),
     }),
     t("缓存写入：{tokens} × ${price}/1M = {cost}", {
       tokens: formatMetricValue(data.cacheWriteTokens),
-      price: pricing.cache_write_per_million,
+      price: effectivePricing.cache_write_per_million,
       cost: formatUSD(costs.cacheWrite),
     }),
     "",

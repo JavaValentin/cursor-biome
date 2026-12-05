@@ -109,7 +109,12 @@ impl CheckpointBuilder {
             let mut encoded = Vec::new();
             pb::ConversationPlan { plan: text.into() }.encode(&mut encoded)?;
             let id = BlobId::digest(&encoded);
-            if self.base.plan.as_deref() == Some(id.as_bytes()) {
+            if self
+                .base
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.plan == hex::encode(id.as_bytes()))
+            {
                 Some(id)
             } else {
                 Some(self.sync.persist(&encoded, &[]).await?)

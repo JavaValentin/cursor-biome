@@ -379,3 +379,40 @@
   font-size: type.$font-size-2xs;
   line-height: 1.5;
 }
+
+.descriptionInput {
+  width: 100%;
+  min-height: 66px;
+  padding: 8px 10px;
+  resize: vertical;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--oa-hairline));
+  border-radius: 6px;
+  outline: none;
+  font: inherit;
+  font-size: type.$font-size-xs;
+  line-height: 1.5;
+
+  &::placeholder { color: var(--vscode-descriptionForeground); }
+  &:focus { border-color: var(--vscode-focusBorder); }
+}
+
+.bulkModelRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.secondaryAction {
+  height: 30px;
+  padding: 0 12px;
+  color: var(--vscode-foreground);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-hairline);
+  border-radius: 6px;
+  font-size: type.$font-size-2xs;
+
+  &:hover { border-color: var(--oa-hairline-strong); }
+}

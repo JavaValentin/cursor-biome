@@ -33,6 +33,8 @@ export function defaultPopupOptions(type: ModelType): PopupOptions {
     max_output_token_options: [],
     reasoning_enabled: type !== "openai",
     reasoning_default: type !== "openai",
+    input_per_million: null,
+    output_per_million: null,
   };
 }
 
@@ -153,6 +155,39 @@ export function PopupOptionsEditor({ type, options, onChange }: {
         />
         <span className={styles.fieldHint}>{t("例如 fast、priority、flex")}</span>
       </label>
+    </OptionRow>
+
+    <OptionRow
+      name={t("模型价格")}
+      description={t("用于成本估算（每百万 Token，美元）。留空则使用系统设置中的全局价格。")}
+      enabled={options.input_per_million !== null || options.output_per_million !== null}
+      onEnabledChange={(enabled) => set(enabled
+        ? { input_per_million: 0, output_per_million: 0 }
+        : { input_per_million: null, output_per_million: null })}
+    >
+      <div className={styles.inlineField}>
+        <span>{t("输入")}</span>
+        <input
+          className={styles.addInput}
+          aria-label={t("输入价格")}
+          type="number"
+          min={0}
+          step="0.01"
+          value={options.input_per_million ?? 0}
+          onChange={(event) => set({ input_per_million: event.target.value === "" ? null : Number(event.target.value) })}
+        />
+        <span>{t("输出")}</span>
+        <input
+          className={styles.addInput}
+          aria-label={t("输出价格")}
+          type="number"
+          min={0}
+          step="0.01"
+          value={options.output_per_million ?? 0}
+          onChange={(event) => set({ output_per_million: event.target.value === "" ? null : Number(event.target.value) })}
+        />
+        <span className={styles.fieldHint}>{t("美元 / 1M Token")}</span>
+      </div>
     </OptionRow>
 
     <OptionRow

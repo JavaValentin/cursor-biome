@@ -429,6 +429,8 @@ mod tests {
             max_output_token_options: vec![4_096, 8_192],
             reasoning_enabled: true,
             reasoning_default: false,
+            input_per_million: None,
+            output_per_million: None,
         };
         let created = store.create_model(&input).await.unwrap();
 

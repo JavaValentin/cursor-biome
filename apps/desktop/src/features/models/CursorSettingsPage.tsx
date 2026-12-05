@@ -8,6 +8,7 @@ import { CursorModelTestResult, type CursorModelTestState } from "./CursorModelT
 import styles from "./CursorSettings.module.scss";
 import { PageContent } from "../../shell/layout/PageContent";
 import { LegacyModelImport } from "./LegacyModelImport";
+import { EndpointSection, endpointGroups } from "./EndpointSection";
 import { ConfirmDialog } from "../../shared/ui/ConfirmDialog";
 import { FormField, SecretTextInput, TextInput } from "../../shared/ui/FormControls";
 import controls from "../../shared/ui/Controls.module.scss";
@@ -83,6 +84,7 @@ export function CursorSettingsPage() {
     setDraft({
       providerId: `builtin/${model.type}`,
       model: modelInput(model),
+      bulkModelIds: [],
       openAIExtraParamsText: JSON.stringify(model.openai_extra_params, null, 2),
       customHeadersText: JSON.stringify(model.custom_headers, null, 2),
       anthropicExtraParamsText: JSON.stringify(model.anthropic_extra_params, null, 2),
@@ -112,8 +114,24 @@ export function CursorSettingsPage() {
   const persist = async (): Promise<Model | null> => {
     if (!draft) return null;
     const input = draftInput(draft);
-    if (editing) return appStore.updateCursorModel(editing.model_hash, input);
-    return (await appStore.createModels([input]))?.[0] ?? null;
+    if (editing) {
+      return appStore.updateCursorModel(editing.model_hash, input);
+    }
+    // One endpoint and key, many models: each extra id reuses every other
+    // setting and only changes the upstream model id.
+    const extras = draft.bulkModelIds
+      .filter((id) => id.trim() && id.trim() !== input.model_id)
+      .map((id, offset) => {
+        const modelId = id.trim();
+        return {
+          ...input,
+          sort_order: input.sort_order + offset + 1,
+          model_id: modelId,
+          display_name: modelId,
+          tooltip_data: input.tooltip_data,
+        };
+      });
+    return (await appStore.createModels([input, ...extras]))?.[0] ?? null;
   };
   const save = async () => {
     try {
@@ -284,10 +302,20 @@ export function CursorSettingsPage() {
     setCaCommand(null);
     setWaitingForCaRefresh(true);
   };
+  const endpoints = endpointGroups(models);
+  const endpointView = <EndpointSection
+    endpoints={endpoints}
+    disabled={cursorBusy}
+    onAddModel={(next) => { setEditing(null); setModelOptions([]); setDraft(next); }}
+    onEditModel={openEdit}
+  />;
   const content = <CursorCaProvider><CursorCaGate busy={cursorBusy} waitingForRefresh={waitingForCaRefresh} onInitialize={() => void initializeCa()} onRefresh={() => void refreshCa()}>
     <div className={styles.page}>
+      {endpointView}
       <LegacyModelImport>{({ busy: importingLegacyModels, previewing, open }) =>
-        <CursorModelProvider><CursorModelGate busy={cursorBusy || importingLegacyModels} previewingImport={previewing} onAdd={openNew} onImport={open}>{list}</CursorModelGate></CursorModelProvider>
+        <CursorModelProvider><CursorModelGate busy={cursorBusy || importingLegacyModels} previewingImport={previewing} onAdd={openNew} onImport={open}>
+          {list}
+        </CursorModelGate></CursorModelProvider>
       }</LegacyModelImport>
     </div>
   </CursorCaGate></CursorCaProvider>;
