@@ -1,0 +1,170 @@
+@use "../../styles/typography" as type;
+
+.root {
+  display: grid;
+  gap: 2px;
+  overflow: hidden;
+  background: var(--oa-surface-1);
+  border: 1px solid var(--oa-hairline);
+  border-radius: var(--oa-card-radius);
+}
+
+.row {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--oa-hairline);
+
+  &:last-child { border-bottom: 0; }
+  &[data-enabled] { background: color-mix(in srgb, var(--oa-surface-2) 60%, transparent); }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.labels {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+
+.name {
+  color: var(--vscode-foreground);
+  font-size: type.$font-size-xs;
+  font-weight: 500;
+}
+
+.description {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+  line-height: 1.5;
+}
+
+.body {
+  display: grid;
+  gap: 10px;
+  padding-left: 2px;
+}
+
+.modeRow {
+  max-width: 260px;
+}
+
+.chipRow,
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip {
+  height: 26px;
+  padding: 0 10px;
+  color: var(--vscode-descriptionForeground);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-hairline);
+  border-radius: 6px;
+  font-size: type.$font-size-2xs;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+
+  &:hover { color: var(--vscode-foreground); border-color: var(--oa-hairline-strong); }
+  &[aria-pressed="true"] {
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-button-background) 22%, transparent);
+    border-color: color-mix(in srgb, var(--vscode-button-background) 55%, transparent);
+  }
+  &:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+}
+
+.listColumn {
+  display: grid;
+  gap: 6px;
+}
+
+.listLabel {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}
+
+.tokenChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 4px 0 2px;
+  color: var(--vscode-foreground);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-hairline);
+  border-radius: 6px;
+  font-size: type.$font-size-2xs;
+  font-family: var(--oa-number-font);
+
+  &[data-default] {
+    border-color: color-mix(in srgb, var(--vscode-button-background) 60%, transparent);
+    background: color-mix(in srgb, var(--vscode-button-background) 16%, transparent);
+  }
+
+  .defaultPick {
+    height: 22px;
+    padding: 0 6px;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font: inherit;
+    font-family: var(--oa-number-font);
+
+    &:hover { color: var(--vscode-foreground); background: var(--oa-surface-3); }
+    &:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 0; }
+  }
+
+  .remove {
+    width: 16px;
+    height: 16px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    color: var(--vscode-descriptionForeground);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover { color: var(--vscode-foreground); background: var(--oa-surface-3); }
+  }
+}
+
+.addInput {
+  width: 82px;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px dashed var(--oa-hairline-strong);
+  border-radius: 6px;
+  outline: none;
+  font-size: type.$font-size-2xs;
+
+  &::placeholder { color: var(--vscode-descriptionForeground); }
+  &:focus { border-style: solid; border-color: var(--vscode-focusBorder); }
+}
+
+.defaultHint {
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}
+
+.defaultToggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--vscode-descriptionForeground);
+  font-size: type.$font-size-2xs;
+}

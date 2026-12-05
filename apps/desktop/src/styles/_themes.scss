@@ -1,0 +1,133 @@
+@mixin vscode-theme($tokens) {
+  @each $name, $value in $tokens {
+    --vscode-#{$name}: #{$value};
+  }
+}
+
+:root {
+  --oa-card-radius: 9px;
+  --oa-overlay-radius: 8px;
+}
+
+:root:not([data-platform="macos"]) {
+  --oa-card-radius: 7px;
+  --oa-overlay-radius: 6px;
+}
+
+:root,
+:root[data-theme="default-dark"] {
+  --oa-tooltip-shadow: 0 12px 32px rgb(0 0 0 / 40%);
+  --oa-dropdown-shadow: 0 12px 28px rgb(0 0 0 / 52%);
+
+  // Near-black, low-chroma surfaces. Elevation is expressed as a one-step
+  // lightening of the surface plus a hairline border — never a glow.
+  --oa-surface-0: #050506;
+  --oa-surface-1: #0a0a0c;
+  --oa-surface-2: #101013;
+  --oa-surface-3: #16161a;
+  --oa-hairline: #ffffff0f;
+  --oa-hairline-strong: #ffffff1a;
+  --oa-text-secondary: #9a9aa2;
+
+  @include vscode-theme((
+    foreground: #eeeef2,
+    errorForeground: #ff6b6b,
+    descriptionForeground: #8b8b94,
+    focusBorder: #5b8cff,
+    textLink-foreground: #7fa5ff,
+    textCodeBlock-background: #101013,
+    editor-background: #050506,
+    editor-selectionBackground: #5b8cff33,
+    editor-selectionForeground: #ffffff,
+    editorCursor-foreground: #ffffff,
+    editorLineNumber-foreground: #ffffff33,
+    editorLineNumber-activeForeground: #ffffffb3,
+    editorWidget-background: #0a0a0c,
+    editorWidget-border: #ffffff14,
+    editorHoverWidget-background: #101013,
+    editorHoverWidget-border: #ffffff1a,
+    editorHoverWidget-foreground: #eeeef2,
+    sideBar-border: #ffffff0f,
+    list-activeSelectionBackground: #ffffff12,
+    list-activeSelectionForeground: #ffffff,
+    list-hoverBackground: #ffffff0a,
+    input-background: #0f0f12,
+    input-foreground: #eeeef2,
+    input-border: #ffffff14,
+    button-background: #4f7dff,
+    button-foreground: #ffffff,
+    dropdown-background: #101013,
+    dropdown-foreground: #eeeef2,
+    dropdown-border: #ffffff1a,
+    badge-background: #4f7dff,
+    badge-foreground: #fffffff2,
+    scrollbarSlider-background: #ffffff14,
+    scrollbarSlider-hoverBackground: #ffffff1f,
+    scrollbarSlider-activeBackground: #ffffff2b,
+    gitDecoration-addedResourceForeground: #37d399,
+    notifications-background: #101013,
+    notifications-foreground: #eeeef2,
+    notifications-border: #ffffff1a,
+    checkbox-background: #ffffff0f,
+    checkbox-foreground: #ffffff,
+    checkbox-border: #ffffff14,
+  ));
+  color-scheme: dark;
+}
+
+:root[data-theme="default-light"] {
+  --oa-tooltip-shadow: 0 8px 22px rgb(0 0 0 / 12%);
+  --oa-dropdown-shadow: 0 8px 20px rgb(0 0 0 / 14%);
+  --oa-surface-0: #f5f5f5;
+  --oa-surface-1: #ffffff;
+  --oa-surface-2: #ffffff;
+  --oa-surface-3: #ffffff;
+  --oa-hairline: #00000024;
+  --oa-hairline-strong: #0000002e;
+  --oa-text-secondary: #888888;
+
+  @include vscode-theme((
+    foreground: #191919,
+    errorForeground: #f53b3a,
+    descriptionForeground: #888888,
+    focusBorder: #317cff,
+    textLink-foreground: #317cff,
+    textCodeBlock-background: #f0f0f0,
+    editor-background: #f5f5f5,
+    editor-selectionBackground: #317cff40,
+    editor-selectionForeground: #191919,
+    editorCursor-foreground: #000000,
+    editorLineNumber-foreground: #1919194d,
+    editorLineNumber-activeForeground: #191919,
+    editorWidget-background: #ffffff,
+    editorWidget-border: #00000024,
+    editorHoverWidget-background: #ffffff,
+    editorHoverWidget-border: #00000024,
+    editorHoverWidget-foreground: #191919,
+    sideBar-border: #00000024,
+    list-activeSelectionBackground: #0000000f,
+    list-activeSelectionForeground: #191919,
+    list-hoverBackground: #f3f3f3,
+    input-background: #ffffff,
+    input-foreground: #191919,
+    input-border: #00000024,
+    button-background: #317cff,
+    button-foreground: #ffffff,
+    dropdown-background: #ffffff,
+    dropdown-foreground: #191919,
+    dropdown-border: #00000024,
+    badge-background: #317cff,
+    badge-foreground: #fffffff2,
+    scrollbarSlider-background: #00000014,
+    scrollbarSlider-hoverBackground: #1919191a,
+    scrollbarSlider-activeBackground: #19191926,
+    gitDecoration-addedResourceForeground: #00a558,
+    notifications-background: #ffffff,
+    notifications-foreground: #191919,
+    notifications-border: #00000024,
+    checkbox-background: #0000000f,
+    checkbox-foreground: #ffffff,
+    checkbox-border: #00000024,
+  ));
+  color-scheme: light;
+}
