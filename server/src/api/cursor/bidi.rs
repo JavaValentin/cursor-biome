@@ -406,6 +406,109 @@ fn encode_field_bytes(field: u32, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Bridges a `RunInferenceClientMessage` run request into an
+/// `agent::AgentClientMessage`, reusing the gateway's existing run path.
+fn run_inference_to_agent(
+    message: &ai::RunInferenceClientMessage,
+) -> Option<agent::AgentClientMessage> {
+    let run = match message.message.as_ref()? {
+        ai::run_inference_client_message::Message::RunRequest(run) => run.as_ref(),
+        ai::run_inference_client_message::Message::ClientHeartbeat(_) => {
+            return Some(agent::AgentClientMessage {
+                message: Some(agent::agent_client_message::Message::ClientHeartbeat(
+                    agent::ClientHeartbeat::default(),
+                )),
+            })
+        }
+        _ => return None,
+    };
+
+    let requested_model = run
+        .requested_model
+        .as_ref()
+        .map(|model| agent::RequestedModel {
+            model_id: model.model_id.clone(),
+            max_mode: model.max_mode,
+            parameters: model
+                .parameters
+                .iter()
+                .map(|parameter| agent::requested_model::ModelParameterValue {
+                    id: parameter.id.clone(),
+                    value: parameter.value.clone(),
+                })
+                .collect(),
+            built_in_model: model.built_in_model,
+            ..Default::default()
+        });
+    let selected_subagent_models = run
+        .selected_subagent_models
+        .iter()
+        .map(|model| agent::RequestedModel {
+            model_id: model.model_id.clone(),
+            max_mode: model.max_mode,
+            parameters: model
+                .parameters
+                .iter()
+                .map(|parameter| agent::requested_model::ModelParameterValue {
+                    id: parameter.id.clone(),
+                    value: parameter.value.clone(),
+                })
+                .collect(),
+            built_in_model: model.built_in_model,
+            ..Default::default()
+        })
+        .collect();
+
+    // The routing conversation carries the turn text; join it into one user
+    // message so the existing compiler sees a normal conversation action.
+    let text = run
+        .routing_conversation
+        .iter()
+        .filter(|entry| !entry.text.is_empty())
+        .map(|entry| entry.text.as_str())
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+
+    let inferred_mode = match run.agent_mode.as_deref().or(run.turn_agent_mode.as_deref()) {
+        Some("plan") => agent::AgentMode::Plan,
+        Some("debug") => agent::AgentMode::Debug,
+        Some("ask") => agent::AgentMode::Ask,
+        Some("multitask") => agent::AgentMode::Multitask,
+        _ => agent::AgentMode::Agent,
+    };
+    let action = (!text.is_empty()).then(|| agent::ConversationAction {
+        action: Some(agent::conversation_action::Action::UserMessageAction(
+            agent::UserMessageAction {
+                user_message: Some(agent::UserMessage {
+                    text,
+                    message_id: run.conversation_id.clone(),
+                    mode: inferred_mode as i32,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    });
+
+    Some(agent::AgentClientMessage {
+        message: Some(agent::agent_client_message::Message::RunRequest(
+            agent::AgentRunRequest {
+                requested_model,
+                selected_subagent_models,
+                subagent_type_name: run.subagent_type_name.clone(),
+                action,
+                conversation_id: Some(run.conversation_id.clone()).filter(|id| !id.is_empty()),
+                conversation_group_id: run.conversation_group_id.clone(),
+                ..Default::default()
+            },
+        )),
+    })
+}
+
 pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
     let request_id = request
         .request_id
@@ -426,6 +529,24 @@ pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
             "BidiAppend contains no AgentClientMessage".into(),
         ));
     };
+    // Newer Cursor builds speak aiserver.v1.RunInferenceClientMessage on this
+    // same transport. Translate it into the agent RunRequest the gateway's run
+    // path consumes, so nothing downstream needs a second implementation.
+    if let Ok(inference) = ai::RunInferenceClientMessage::decode(payload.as_slice()) {
+        if let Some(message) = run_inference_to_agent(&inference) {
+            tracing::info!(
+                request_id,
+                seq = inference.append_seq,
+                "decoded RunInference run request (new Cursor transport)"
+            );
+            return Ok(DecodedAppend {
+                request_id: request_id.into(),
+                seqno: request.append_seqno.max(inference.append_seq as i64),
+                message,
+            });
+        }
+    }
+
     let message = match agent::AgentClientMessage::decode(payload.as_slice()) {
         Ok(message) => message,
         Err(error) => {
@@ -621,7 +742,10 @@ mod tests {
         let _ = message;
 
         let fields = split_fields(&state).expect("state splits");
-        assert_eq!(fields.iter().map(|f| f.number).collect::<Vec<_>>(), vec![6, 8, 10]);
+        assert_eq!(
+            fields.iter().map(|f| f.number).collect::<Vec<_>>(),
+            vec![6, 8, 10]
+        );
         assert_eq!(fields[0].wire, 0);
         assert_eq!(fields[1].wire, 2);
     }
@@ -702,5 +826,70 @@ mod tests {
         // Arbitrary bytes, exactly as Cursor sends them: a schema that treated
         // this field as a message rejected them with a wire-type error.
         assert_eq!(state.summary_archive.unwrap(), b"archive");
+    }
+    /// Verbatim payload captured from Cursor 3.33 when a run failed. It is an
+    /// `aiserver.v1.RunInferenceClientMessage`, not an `AgentClientMessage`, so
+    /// without the bridge every run is rejected with a protobuf wire error.
+    #[test]
+    fn real_cursor_run_inference_payload_decodes() {
+        let payload: Vec<u8> = vec![
+            10, 187, 4, 10, 36, 49, 53, 55, 48, 53, 57, 49, 52, 45, 57, 51, 100, 54, 45, 52, 48,
+            49, 54, 45, 56, 97, 50, 51, 45, 52, 54, 49, 100, 97, 52, 102, 100, 101, 52, 53, 51, 26,
+            72, 10, 16, 97, 48, 55, 51, 53, 99, 51, 97, 52, 53, 52, 50, 48, 99, 55, 102, 26, 18,
+            10, 7, 99, 111, 110, 116, 101, 120, 116, 18, 7, 49, 48, 48, 48, 48, 48, 48, 26, 17, 10,
+            9, 114, 101, 97, 115, 111, 110, 105, 110, 103, 18, 4, 104, 105, 103, 104, 26, 13, 10,
+            4, 102, 97, 115, 116, 18, 5, 102, 97, 108, 115, 101, 34, 117, 8, 1, 18, 113, 97, 113,
+            117, 97, 109, 105, 110, 100, 97, 112, 112, 45, 97, 112, 105, 32, 68, 111, 32, 97, 32,
+            102, 117, 108, 108, 32, 116, 104, 111, 114, 111, 117, 103, 104, 32, 114, 101, 118, 105,
+            101, 119, 32, 111, 102, 32, 116, 104, 101, 32, 65, 107, 97, 109, 97, 105, 32, 65, 80,
+            73, 32, 97, 110, 100, 32, 102, 105, 110, 100, 32, 97, 110, 121, 32, 115, 101, 99, 117,
+            114, 105, 116, 121, 32, 118, 117, 108, 110, 101, 114, 97, 98, 105, 108, 105, 116, 105,
+            101, 115, 32, 119, 105, 116, 104, 105, 110, 32, 116, 104, 101, 32, 65, 80, 73, 46, 42,
+            5, 97, 103, 101, 110, 116, 58, 72, 10, 16, 97, 48, 55, 51, 53, 99, 51, 97, 52, 53, 52,
+            50, 48, 99, 55, 102, 26, 18, 10, 7, 99, 111, 110, 116, 101, 120, 116, 18, 7, 49, 48,
+            48, 48, 48, 48, 48, 26, 17, 10, 9, 114, 101, 97, 115, 111, 110, 105, 110, 103, 18, 4,
+            104, 105, 103, 104, 26, 13, 10, 4, 102, 97, 115, 116, 18, 5, 102, 97, 108, 115, 101,
+            58, 9, 10, 7, 100, 101, 102, 97, 117, 108, 116, 80, 1, 90, 195, 1, 10, 64, 99, 52, 54,
+            98, 56, 52, 57, 54, 97, 54, 50, 55, 57, 50, 52, 98, 48, 50, 101, 53, 50, 51, 100, 54,
+            52, 56, 53, 55, 100, 55, 102, 97, 52, 55, 98, 100, 54, 49, 50, 55, 48, 48, 57, 98, 48,
+            53, 48, 100, 52, 56, 56, 54, 98, 54, 100, 102, 49, 52, 49, 52, 53, 57, 102, 97, 16, 3,
+            26, 6, 115, 116, 97, 98, 108, 101, 34, 40, 97, 49, 48, 48, 57, 97, 97, 100, 51, 99, 97,
+            97, 55, 97, 52, 56, 48, 57, 54, 102, 97, 55, 102, 51, 98, 57, 57, 51, 51, 52, 54, 49,
+            99, 53, 100, 97, 100, 100, 99, 48, 40, 2, 50, 9, 100, 115, 118, 51, 45, 49, 48, 49, 56,
+            50, 9, 100, 115, 118, 51, 45, 49, 50, 48, 53, 50, 11, 99, 117, 114, 115, 111, 114, 45,
+            48, 50, 50, 54, 50, 6, 108, 97, 116, 101, 115, 116, 50, 10, 103, 112, 116, 53, 45, 99,
+            111, 100, 101, 120, 50, 11, 99, 111, 100, 101, 120, 45, 99, 108, 111, 117, 100, 50, 5,
+            104, 97, 105, 107, 117, 130, 1, 11, 117, 110, 115, 112, 101, 99, 105, 102, 105, 101,
+            100, 136, 1, 1, 144, 1, 1, 168, 1, 1, 200, 1, 1, 216, 1, 1, 234, 1, 16, 52, 242, 88,
+            193, 140, 15, 107, 146, 63, 85, 221, 232, 141, 166, 156, 138, 160, 6, 1,
+        ];
+        let request = ai::BidiAppendRequest {
+            data: String::new(),
+            request_id: Some(ai::BidiRequestId {
+                request_id: "cursor-real".into(),
+            }),
+            append_seqno: 1,
+            data_binary: payload,
+        };
+        let decoded = decode(&request).expect("real Cursor payload must decode");
+        let agent::agent_client_message::Message::RunRequest(run) =
+            decoded.message.message.unwrap()
+        else {
+            panic!("expected a bridged run request");
+        };
+        let model = run.requested_model.expect("requested model");
+        assert_eq!(model.model_id, "a0735c3a45420c7f");
+        assert!(model.parameters.iter().any(|p| p.id == "context"));
+        assert_eq!(
+            run.conversation_id.as_deref(),
+            Some("15705914-93d6-4016-8a23-461da4fde453")
+        );
+        let Some(agent::conversation_action::Action::UserMessageAction(action)) =
+            run.action.and_then(|action| action.action)
+        else {
+            panic!("expected a user message action");
+        };
+        let text = action.user_message.unwrap().text;
+        assert!(text.contains("full thorough review"), "text was {text}");
     }
 }
