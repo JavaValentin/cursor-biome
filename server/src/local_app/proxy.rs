@@ -159,6 +159,10 @@ fn is_local_path(path: &str) -> bool {
         path,
         "/agent.v1.AgentService/RunSSE"
             | "/aiserver.v1.BidiService/BidiAppend"
+            | "/aiserver.v1.InferenceService/Stream"
+            | "/aiserver.v1.InferenceService/RunInference"
+            | "/aiserver.v1.InferenceService/RunInferenceSSE"
+            | "/aiserver.v1.InferenceService/RunInferencePoll"
             | "/aiserver.v1.AiService/AvailableDocs"
             | "/aiserver.v1.DashboardService/GetEffectiveUserPlugins"
             | "/aiserver.v1.DashboardService/GetUserPrivacyMode"
@@ -215,6 +219,23 @@ mod tests {
             "/agent.v1.AgentService/UpdateConversationMetadata",
             "/auth/full_stripe_profile",
             "/auth/stripe_profile",
+        ] {
+            assert!(is_local_path(path), "{path} must not reach Cursor upstream");
+        }
+    }
+
+    /// Cursor's newer agent transport spreads one logical run over several RPCs:
+    /// the run/invoke messages go to `BidiAppend` and the answers come back on
+    /// `InferenceService/RunInferenceSSE`. Routing only the append locally makes
+    /// the client wait forever on a stream Cursor's backend never answers, which
+    /// shows up as a turn stuck on "planning".
+    #[test]
+    fn every_inference_transport_rpc_routes_locally() {
+        for path in [
+            "/aiserver.v1.InferenceService/Stream",
+            "/aiserver.v1.InferenceService/RunInference",
+            "/aiserver.v1.InferenceService/RunInferenceSSE",
+            "/aiserver.v1.InferenceService/RunInferencePoll",
         ] {
             assert!(is_local_path(path), "{path} must not reach Cursor upstream");
         }

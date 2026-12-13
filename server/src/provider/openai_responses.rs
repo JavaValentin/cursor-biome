@@ -389,6 +389,9 @@ fn apply_model(
     Ok(())
 }
 
+/// Content-part type used for text in `input` items.
+const INPUT_TEXT: &str = "input_text";
+
 fn responses_input(messages: &[ProjectedMessage]) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     for message in messages {
@@ -434,8 +437,14 @@ fn responses_input(messages: &[ProjectedMessage]) -> Result<Vec<Value>> {
                 }
                 push_responses_text(&mut input, &message.role, text);
                 for call in calls {
+                    // The item `id` is required: a `function_call` without one
+                    // makes the whole request fail validation with
+                    // "data did not match any variant of untagged enum
+                    // ResponseInput". It is the item's own id, distinct from
+                    // the `call_id` that pairs it with its output.
                     input.push(json!({
                         "type": "function_call",
+                        "id": function_call_item_id(&call.call_id),
                         "call_id": call.call_id,
                         "name": call.name,
                         "arguments": serde_json::to_string(&call.arguments)?,
@@ -465,12 +474,11 @@ fn response_reasoning_input(item: &Value) -> Result<Value> {
 }
 
 fn push_responses_parts(input: &mut Vec<Value>, role: &Role, parts: &[ContentPart]) -> Result<()> {
-    let text_type = if *role == Role::Assistant {
-        "output_text"
-    } else {
-        "input_text"
-    };
-    let content = responses_content(parts, text_type)?;
+    // Every item in `input` is an input item, so its text parts must be
+    // `input_text`. `output_text` only exists in the response the API produces,
+    // and sending it makes the whole request fail validation with
+    // "data did not match any variant of untagged enum ResponseInput".
+    let content = responses_content(parts, INPUT_TEXT)?;
     if !content.is_empty() {
         input.push(json!({
             "type":"message",
@@ -479,6 +487,15 @@ fn push_responses_parts(input: &mut Vec<Value>, role: &Role, parts: &[ContentPar
         }));
     }
     Ok(())
+}
+
+/// Stable per-item id for a replayed tool call.
+///
+/// The provider requires an `id` on every `function_call` item and rejects the
+/// request without one. Reusing the call id keeps a replay deterministic, so the
+/// same history produces the same request.
+fn function_call_item_id(call_id: &str) -> String {
+    format!("fc_{call_id}")
 }
 
 fn responses_content(parts: &[ContentPart], text_type: &str) -> Result<Vec<Value>> {
@@ -500,15 +517,12 @@ fn push_responses_text(input: &mut Vec<Value>, role: &Role, text: &str) {
     if text.is_empty() {
         return;
     }
-    let content_type = if *role == Role::Assistant {
-        "output_text"
-    } else {
-        "input_text"
-    };
+    // Same rule as `push_responses_parts`: input items always carry
+    // `input_text`, including assistant history being replayed.
     input.push(json!({
         "type": "message",
         "role": role_name(role),
-        "content": [{"type": content_type, "text": text}],
+        "content": [{"type": INPUT_TEXT, "text": text}],
     }));
 }
 
@@ -586,6 +600,77 @@ mod tests {
                 "encrypted_content": "opaque"
             })]
         );
+    }
+
+    /// Regression: the provider rejects a `function_call` item that has no
+    /// `id` ("data did not match any variant of untagged enum ResponseInput").
+    /// That failure only appears once a conversation has used a tool, which is
+    /// why a session worked for a few calls and then stopped.
+    #[test]
+    fn function_call_items_carry_the_id_the_provider_requires() {
+        use crate::model::{ProjectedContent, ProjectedMessage, Role, ToolCallContent};
+
+        let messages = vec![ProjectedMessage {
+            message_id: "a1".into(),
+            role: Role::Assistant,
+            content: ProjectedContent::Assistant {
+                text: String::new(),
+                thinking: String::new(),
+                replay_state: None,
+                calls: vec![ToolCallContent {
+                    index: 0,
+                    call_id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                }],
+            },
+        }];
+
+        let input = responses_input(&messages).unwrap();
+        let call = input
+            .iter()
+            .find(|item| item["type"] == serde_json::json!("function_call"))
+            .expect("function_call item present");
+        assert_eq!(call["id"], serde_json::json!("fc_call_1"));
+        assert_eq!(call["call_id"], serde_json::json!("call_1"));
+    }
+
+    /// Regression: `output_text` is output-only. Putting it in an `input` item
+    /// made the whole request fail with "data did not match any variant of
+    /// untagged enum ResponseInput", which surfaced as "the server failed".
+    #[test]
+    fn assistant_history_is_sent_as_input_text_not_output_text() {
+        use crate::model::{ContentPart, ProjectedContent, ProjectedMessage, Role};
+
+        let messages = vec![
+            ProjectedMessage {
+                message_id: "u1".into(),
+                role: Role::User,
+                content: ProjectedContent::Parts(vec![ContentPart::Text {
+                    text: "hello".into(),
+                }]),
+            },
+            ProjectedMessage {
+                message_id: "a1".into(),
+                role: Role::Assistant,
+                content: ProjectedContent::Assistant {
+                    text: "hi there".into(),
+                    thinking: String::new(),
+                    replay_state: None,
+                    calls: Vec::new(),
+                },
+            },
+        ];
+
+        let input = responses_input(&messages).unwrap();
+        let serialized = serde_json::to_string(&input).unwrap();
+        assert!(
+            !serialized.contains("output_text"),
+            "input items must never carry output_text: {serialized}"
+        );
+        assert!(serialized.contains("\"input_text\""));
+        assert_eq!(input[1]["type"], serde_json::json!("message"));
+        assert_eq!(input[1]["role"], serde_json::json!("assistant"));
     }
 
     #[test]

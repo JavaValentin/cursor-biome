@@ -39,6 +39,7 @@ struct RegistryInner {
     web_cache: WebCache,
     plugins: Option<PluginRegistry>,
     conversations: ConversationRegistry,
+    provider: Arc<dyn crate::provider::Provider>,
 }
 
 #[derive(Clone)]
@@ -119,11 +120,12 @@ impl TransportRegistry {
                 traces: CursorTraceService::new(store.clone()),
                 conversations: ConversationRegistry::new(
                     store.clone(),
-                    provider,
+                    provider.clone(),
                     compiler,
                     web_cache.clone(),
                     local_rules_dir,
                 ),
+                provider,
                 store,
                 web_cache,
                 plugins,
@@ -133,6 +135,11 @@ impl TransportRegistry {
 
     pub fn store(&self) -> &Store {
         &self.inner.store
+    }
+
+    /// The provider used for every model call, shared with the legacy path.
+    pub fn provider(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        self.inner.provider.clone()
     }
 
     pub fn trace(

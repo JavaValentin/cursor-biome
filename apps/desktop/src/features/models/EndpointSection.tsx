@@ -59,6 +59,7 @@ export function EndpointSection({ endpoints, disabled, onAddModel, onEditModel }
 }) {
   const message = useMessage();
   const [addingEndpoint, setAddingEndpoint] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState<Endpoint | null>(null);
   const [indexing, setIndexing] = useState<string | null>(null);
   const [busyModel, setBusyModel] = useState<string | null>(null);
 
@@ -137,7 +138,7 @@ export function EndpointSection({ endpoints, disabled, onAddModel, onEditModel }
     <header className={styles.header}>
       <div className={styles.headerText}>
         <span className={styles.title}>{t("端点")}</span>
-        <span className={styles.subtitle}>{t("一个端点保存地址与 API Key；它下面的模型共用这两项。")}</span>
+        <span className={styles.subtitle}>{t("一个端点保存地址、协议与 API Key。修改端点会同步到它下面的所有模型。")}</span>
       </div>
       <Button disabled={disabled} onClick={() => setAddingEndpoint(true)}>
         <Icon icon={addIcon} size="1em" />{t("添加端点")}
@@ -163,6 +164,9 @@ export function EndpointSection({ endpoints, disabled, onAddModel, onEditModel }
             >{indexing === endpoint.key ? t("获取中…") : t("索引全部模型")}</button>
             <button type="button" className={styles.action} disabled={disabled} onClick={() => addModelTo(endpoint)}>
               {t("添加模型")}
+            </button>
+            <button type="button" className={styles.action} disabled={disabled} onClick={() => setEditingEndpoint(endpoint)}>
+              {t("编辑")}
             </button>
           </div>
         </div>
@@ -198,6 +202,10 @@ export function EndpointSection({ endpoints, disabled, onAddModel, onEditModel }
         setAddingEndpoint(false);
         onAddModel(draft);
       }}
+    />
+    <EditEndpointModal
+      endpoint={editingEndpoint}
+      onClose={() => setEditingEndpoint(null)}
     />
   </section>;
 }
@@ -251,35 +259,170 @@ function AddEndpointModal({ open, onClose, onCreate }: {
   };
 
   return <Modal open={open} title={t("添加端点")} busy={false} onClose={onClose} onSubmit={submit} submitLabel={t("下一步：选择模型")}>
+    <EndpointFields
+      name={name}
+      type={type}
+      baseUrl={baseUrl}
+      apiKey={apiKey}
+      protocol={protocol}
+      onName={setName}
+      onType={setType}
+      onBaseUrl={setBaseUrl}
+      onApiKey={setApiKey}
+      onProtocol={setProtocol}
+    />
+  </Modal>;
+}
+
+/** Edits a provider: its name, protocol, address and key, applied to every model. */
+function EditEndpointModal({ endpoint, onClose }: {
+  endpoint: Endpoint | null;
+  onClose: () => void;
+}) {
+  const message = useMessage();
+  const [busy, setBusy] = useState(false);
+  const template = endpoint?.models[0];
+
+  const [name, setName] = useState("");
+  const [type, setType] = useState<ModelType>("openai");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [protocol, setProtocol] = useState("/v1/chat/completions");
+
+  // Re-seed the form whenever a different endpoint is opened.
+  const seed = `${endpoint?.key ?? ""}|${template?.api_key ?? ""}`;
+  const [seeded, setSeeded] = useState(seed);
+  if (seed !== seeded) {
+    setSeeded(seed);
+    if (template) {
+      setName(endpoint?.label ?? "");
+      setType(template.type);
+      setBaseUrl(template.base_url);
+      setApiKey(template.api_key);
+      setProtocol(template.openai_endpoint || "/v1/chat/completions");
+    }
+  }
+
+  if (!endpoint || !template) return null;
+
+  /**
+   * Applies the endpoint to all of its models. A model's identity (its hash) is
+   * derived from the endpoint, so this recreates each one and removes the old
+   * row; per-model settings are carried over unchanged.
+   */
+  const save = async () => {
+    if (!name.trim() || !baseUrl.trim() || !apiKey.trim()) {
+      message(t("端点名称、地址与 API Key 不能为空"), { duration: 4000 });
+      return;
+    }
+    setBusy(true);
+    try {
+      const nextType = type;
+      const inputs = endpoint.models.map((model) => {
+        const input = stripModel(model);
+        return {
+          ...input,
+          type: nextType,
+          base_url: baseUrl.trim(),
+          api_key: apiKey.trim(),
+          openai_endpoint: nextType === "openai" ? protocol : "",
+          group_name: model.group_name === DISABLED_GROUP ? DISABLED_GROUP : name.trim(),
+        };
+      });
+      // Create before deleting, and bail out if creation failed: deleting
+      // first is how a failed sync wiped every model on the endpoint.
+      const created = await appStore.createModels(inputs);
+      if (!created || created.length !== inputs.length) {
+        message(t("同步失败，原有模型已保留"), { duration: 6000 });
+        return;
+      }
+      const removed = await Promise.allSettled(
+        endpoint.models.map((model) => api.deleteModel(model.model_hash)),
+      );
+      const failed = removed.filter((result) => result.status === "rejected");
+      await appStore.refresh();
+      if (failed.length > 0) {
+        // The new models exist, so nothing is lost; the leftovers are old rows
+        // that can be cleaned up by saving the endpoint again.
+        message(
+          t("已同步 {count} 个模型，但有 {failed} 个旧记录未能删除", {
+            count: created.length,
+            failed: failed.length,
+          }),
+          { duration: 6000 },
+        );
+      } else {
+        message(t("端点已更新，{count} 个模型已同步", { count: created.length }));
+      }
+      onClose();
+    } catch (cause) {
+      message(cause instanceof Error ? cause.message : String(cause), { duration: 6000 });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <Modal open title={t("编辑端点")} busy={busy} onClose={onClose} onSubmit={() => void save()} submitLabel={t("保存并同步模型")}>
     <div className={styles.form}>
-      <FormField label={t("端点名称")} hint={t("作为分组名显示，也用于 Cursor 模型拾取器里的徽章。")}>
-        <TextInput placeholder={t("例如 TokenRouter")} value={name} onChange={(event) => setName(event.target.value)} />
-      </FormField>
-      <FormField label={t("协议")}>
-        <Select
-          ariaLabel={t("协议")}
-          value={type}
-          options={[{ value: "openai", label: "OpenAI" }, { value: "anthropic", label: "Anthropic" }]}
-          onChange={(value) => setType(value as ModelType)}
-        />
-      </FormField>
-      {type === "openai" && <FormField label={t("请求协议")} hint={t("只决定请求与响应的格式，不会改变请求地址。")}>
-        <Select
-          ariaLabel={t("请求协议")}
-          value={protocol}
-          options={[
-            { value: "/v1/chat/completions", label: "Chat Completions API" },
-            { value: "/v1/responses", label: "Responses API" },
-          ]}
-          onChange={setProtocol}
-        />
-      </FormField>}
-      <FormField label={t("服务器地址")}>
-        <TextInput placeholder="https://api.example.com/v1" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-      </FormField>
-      <FormField label="API Key">
-        <SecretTextInput autoComplete="off" placeholder="sk-…" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
-      </FormField>
+      <EndpointFields
+        name={name}
+        type={type}
+        baseUrl={baseUrl}
+        apiKey={apiKey}
+        protocol={protocol}
+        onName={setName}
+        onType={setType}
+        onBaseUrl={setBaseUrl}
+        onApiKey={setApiKey}
+        onProtocol={setProtocol}
+      />
+      <p className={styles.warning}>
+        {t("这会更新该端点下全部 {count} 个模型使用的地址与密钥。模型名称和各项模型设置保持不变。", { count: endpoint.models.length })}
+      </p>
     </div>
   </Modal>;
+}
+
+function EndpointFields({ name, type, baseUrl, apiKey, protocol, onName, onType, onBaseUrl, onApiKey, onProtocol }: {
+  name: string;
+  type: ModelType;
+  baseUrl: string;
+  apiKey: string;
+  protocol: string;
+  onName: (value: string) => void;
+  onType: (value: ModelType) => void;
+  onBaseUrl: (value: string) => void;
+  onApiKey: (value: string) => void;
+  onProtocol: (value: string) => void;
+}) {
+  return <div className={styles.form}>
+    <FormField label={t("端点名称")} hint={t("作为分组名显示，也用于 Cursor 模型拾取器里的徽章。")}>
+      <TextInput placeholder={t("例如 TokenRouter")} value={name} onChange={(event) => onName(event.target.value)} />
+    </FormField>
+    <FormField label={t("协议")}>
+      <Select
+        ariaLabel={t("协议")}
+        value={type}
+        options={[{ value: "openai", label: "OpenAI" }, { value: "anthropic", label: "Anthropic" }]}
+        onChange={(value) => onType(value as ModelType)}
+      />
+    </FormField>
+    {type === "openai" && <FormField label={t("请求协议")} hint={t("只决定请求与响应的格式，不会改变请求地址。")}>
+      <Select
+        ariaLabel={t("请求协议")}
+        value={protocol}
+        options={[
+          { value: "/v1/chat/completions", label: "Chat Completions API" },
+          { value: "/v1/responses", label: "Responses API" },
+        ]}
+        onChange={onProtocol}
+      />
+    </FormField>}
+    <FormField label={t("服务器地址")}>
+      <TextInput placeholder="https://api.example.com/v1" value={baseUrl} onChange={(event) => onBaseUrl(event.target.value)} />
+    </FormField>
+    <FormField label="API Key">
+      <SecretTextInput autoComplete="off" placeholder="sk-…" value={apiKey} onChange={(event) => onApiKey(event.target.value)} />
+    </FormField>
+  </div>;
 }

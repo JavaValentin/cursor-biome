@@ -7,6 +7,7 @@ use crate::{
         protocol::{
             events,
             proto::{agent::v1 as agent, aiserver::v1 as ai},
+            run_inference as ri,
         },
         transport::{TransportParent, TransportRegistry},
     },
@@ -406,107 +407,41 @@ fn encode_field_bytes(field: u32, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Bridges a `RunInferenceClientMessage` run request into an
-/// `agent::AgentClientMessage`, reusing the gateway's existing run path.
-fn run_inference_to_agent(
-    message: &ai::RunInferenceClientMessage,
-) -> Option<agent::AgentClientMessage> {
-    let run = match message.message.as_ref()? {
-        ai::run_inference_client_message::Message::RunRequest(run) => run.as_ref(),
-        ai::run_inference_client_message::Message::ClientHeartbeat(_) => {
-            return Some(agent::AgentClientMessage {
-                message: Some(agent::agent_client_message::Message::ClientHeartbeat(
-                    agent::ClientHeartbeat::default(),
-                )),
-            })
-        }
-        _ => return None,
+/// Decodes a `BidiAppend` payload carrying `aiserver.v1.RunInferenceClientMessage`.
+///
+/// Newer Cursor builds drive agent runs over `InferenceService/RunInference`,
+/// but on HTTP/1 the bidi stream is emulated: the response half is
+/// `RunInferenceSSE` and every client message arrives here as a
+/// `RunInferenceClientMessage`. Those must be answered with
+/// `RunInferenceServerMessage` frames, not translated into the older agent
+/// protocol, or the client decodes nothing and the turn hangs on "planning".
+///
+/// Returns `None` when the payload is not a RunInference message.
+pub fn run_inference_message(
+    request: &ai::BidiAppendRequest,
+) -> Result<Option<ri::RunInferenceClientMessage>> {
+    let payload = match append_payload(request)? {
+        Some(payload) => payload,
+        None => return Ok(None),
     };
+    match ri::RunInferenceClientMessage::decode(payload.as_slice()) {
+        Ok(message) if message.message.is_some() => Ok(Some(message)),
+        _ => Ok(None),
+    }
+}
 
-    let requested_model = run
-        .requested_model
-        .as_ref()
-        .map(|model| agent::RequestedModel {
-            model_id: model.model_id.clone(),
-            max_mode: model.max_mode,
-            parameters: model
-                .parameters
-                .iter()
-                .map(|parameter| agent::requested_model::ModelParameterValue {
-                    id: parameter.id.clone(),
-                    value: parameter.value.clone(),
-                })
-                .collect(),
-            built_in_model: model.built_in_model,
-            ..Default::default()
-        });
-    let selected_subagent_models = run
-        .selected_subagent_models
-        .iter()
-        .map(|model| agent::RequestedModel {
-            model_id: model.model_id.clone(),
-            max_mode: model.max_mode,
-            parameters: model
-                .parameters
-                .iter()
-                .map(|parameter| agent::requested_model::ModelParameterValue {
-                    id: parameter.id.clone(),
-                    value: parameter.value.clone(),
-                })
-                .collect(),
-            built_in_model: model.built_in_model,
-            ..Default::default()
-        })
-        .collect();
-
-    // The routing conversation carries the turn text; join it into one user
-    // message so the existing compiler sees a normal conversation action.
-    let text = run
-        .routing_conversation
-        .iter()
-        .filter(|entry| !entry.text.is_empty())
-        .map(|entry| entry.text.as_str())
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
-
-    let inferred_mode = match run.agent_mode.as_deref().or(run.turn_agent_mode.as_deref()) {
-        Some("plan") => agent::AgentMode::Plan,
-        Some("debug") => agent::AgentMode::Debug,
-        Some("ask") => agent::AgentMode::Ask,
-        Some("multitask") => agent::AgentMode::Multitask,
-        _ => agent::AgentMode::Agent,
-    };
-    let action = (!text.is_empty()).then(|| agent::ConversationAction {
-        action: Some(agent::conversation_action::Action::UserMessageAction(
-            agent::UserMessageAction {
-                user_message: Some(agent::UserMessage {
-                    text,
-                    message_id: run.conversation_id.clone(),
-                    mode: inferred_mode as i32,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        )),
-        ..Default::default()
-    });
-
-    Some(agent::AgentClientMessage {
-        message: Some(agent::agent_client_message::Message::RunRequest(
-            agent::AgentRunRequest {
-                requested_model,
-                selected_subagent_models,
-                subagent_type_name: run.subagent_type_name.clone(),
-                action,
-                conversation_id: Some(run.conversation_id.clone()).filter(|id| !id.is_empty()),
-                conversation_group_id: run.conversation_group_id.clone(),
-                ..Default::default()
-            },
-        )),
-    })
+/// Returns the raw protobuf bytes of an append, accepting both encodings Cursor
+/// uses (`data_binary`, and the legacy hex `data`).
+fn append_payload(request: &ai::BidiAppendRequest) -> Result<Option<Vec<u8>>> {
+    if !request.data_binary.is_empty() {
+        return Ok(Some(request.data_binary.clone()));
+    }
+    if !request.data.is_empty() {
+        return hex::decode(&request.data)
+            .map(Some)
+            .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")));
+    }
+    Ok(None)
 }
 
 pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
@@ -519,33 +454,8 @@ pub fn decode(request: &ai::BidiAppendRequest) -> Result<DecodedAppend> {
     // Newer Cursor builds send the framed message in `data_binary` and leave
     // the hex `data` field empty. Both carry the same AgentClientMessage, so
     // accept either rather than rejecting the connection.
-    let payload = if !request.data_binary.is_empty() {
-        request.data_binary.clone()
-    } else if !request.data.is_empty() {
-        hex::decode(&request.data)
-            .map_err(|error| Error::Protocol(format!("invalid BidiAppend hex: {error}")))?
-    } else {
-        return Err(Error::Protocol(
-            "BidiAppend contains no AgentClientMessage".into(),
-        ));
-    };
-    // Newer Cursor builds speak aiserver.v1.RunInferenceClientMessage on this
-    // same transport. Translate it into the agent RunRequest the gateway's run
-    // path consumes, so nothing downstream needs a second implementation.
-    if let Ok(inference) = ai::RunInferenceClientMessage::decode(payload.as_slice()) {
-        if let Some(message) = run_inference_to_agent(&inference) {
-            tracing::info!(
-                request_id,
-                seq = inference.append_seq,
-                "decoded RunInference run request (new Cursor transport)"
-            );
-            return Ok(DecodedAppend {
-                request_id: request_id.into(),
-                seqno: request.append_seqno.max(inference.append_seq as i64),
-                message,
-            });
-        }
-    }
+    let payload = append_payload(request)?
+        .ok_or_else(|| Error::Protocol("BidiAppend contains no AgentClientMessage".into()))?;
 
     let message = match agent::AgentClientMessage::decode(payload.as_slice()) {
         Ok(message) => message,
@@ -871,25 +781,28 @@ mod tests {
             append_seqno: 1,
             data_binary: payload,
         };
-        let decoded = decode(&request).expect("real Cursor payload must decode");
-        let agent::agent_client_message::Message::RunRequest(run) =
-            decoded.message.message.unwrap()
+        // The payload is a RunInferenceClientMessage; it must be routed to the
+        // inference stream, not translated into the older agent protocol.
+        let message = run_inference_message(&request)
+            .expect("payload must decode")
+            .expect("payload must be a RunInference message");
+        let Some(ri::run_inference_client_message::Message::RunRequest(run)) = message.message
         else {
-            panic!("expected a bridged run request");
+            panic!("expected a run_request");
         };
         let model = run.requested_model.expect("requested model");
         assert_eq!(model.model_id, "a0735c3a45420c7f");
         assert!(model.parameters.iter().any(|p| p.id == "context"));
-        assert_eq!(
-            run.conversation_id.as_deref(),
-            Some("15705914-93d6-4016-8a23-461da4fde453")
-        );
-        let Some(agent::conversation_action::Action::UserMessageAction(action)) =
-            run.action.and_then(|action| action.action)
-        else {
-            panic!("expected a user message action");
-        };
-        let text = action.user_message.unwrap().text;
+        assert_eq!(run.conversation_id, "15705914-93d6-4016-8a23-461da4fde453");
+        let text = run
+            .routing_conversation
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
         assert!(text.contains("full thorough review"), "text was {text}");
     }
 }

@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
+use prost::Message;
 use tower_http::decompression::RequestDecompressionLayer;
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
         protocol::{
             connect,
             proto::{agent::v1 as agent, aiserver::v1 as ai},
+            run_inference as ri,
         },
         services::{
             account, analytics, commit_message, compatibility, entitlement::FreeEntitlementCache,
@@ -34,13 +36,15 @@ pub fn router(
 ) -> Result<Router> {
     let proxy = CursorProxy::cursor(clients);
     let knowledge = knowledge::KnowledgeService::managed()?;
-    Ok(router_with_proxy(registry, proxy, knowledge))
+    let sessions = super::RunInferenceSessions::new(registry.store().clone(), registry.provider());
+    Ok(router_with_proxy(registry, proxy, knowledge, sessions))
 }
 
 fn router_with_proxy(
     registry: TransportRegistry,
     proxy: CursorProxy,
     knowledge_service: knowledge::KnowledgeService,
+    sessions: super::RunInferenceSessions,
 ) -> Router {
     let web_cache = registry.web_cache().router();
     let free_entitlements = FreeEntitlementCache::default();
@@ -48,6 +52,22 @@ fn router_with_proxy(
         .route("/__byok-api__/healthz", get(health))
         .route("/agent.v1.AgentService/RunSSE", post(run_sse_handler))
         .route("/aiserver.v1.BidiService/BidiAppend", post(bidi_handler))
+        .route(
+            "/aiserver.v1.InferenceService/Stream",
+            post(super::run_inference::stream),
+        )
+        .route(
+            "/aiserver.v1.InferenceService/RunInference",
+            post(super::run_inference::run_sse),
+        )
+        .route(
+            "/aiserver.v1.InferenceService/RunInferenceSSE",
+            post(super::run_inference::run_sse),
+        )
+        .route(
+            "/aiserver.v1.InferenceService/RunInferencePoll",
+            post(super::run_inference::run_poll),
+        )
         .route(
             "/aiserver.v1.AiService/AvailableDocs",
             post(compatibility::available_docs),
@@ -163,6 +183,7 @@ fn router_with_proxy(
         .layer(Extension(proxy))
         .layer(Extension(knowledge_service))
         .layer(Extension(free_entitlements))
+        .layer(Extension(sessions))
         .with_state(registry)
         .merge(web_cache)
 }
@@ -228,10 +249,63 @@ async fn run_sse_handler(
 async fn bidi_handler(
     State(registry): State<TransportRegistry>,
     Extension(proxy): Extension<CursorProxy>,
+    Extension(sessions): Extension<super::RunInferenceSessions>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
     let (parts, body) = buffered(request).await?;
-    let request: ai::BidiAppendRequest = connect::decode_unary(&body)?;
+    let request: ai::BidiAppendRequest = connect::decode_unary(&body).or_else(|_| {
+        // The body may arrive unframed (a raw protobuf message). Cursor frames
+        // it, but tolerating both costs nothing and avoids a rejected append.
+        ai::BidiAppendRequest::decode(body.as_ref()).map_err(crate::Error::from)
+    })?;
+    // Newer Cursor builds speak `aiserver.v1.RunInferenceClientMessage` on this
+    // transport: the run request, every invoke_model, cancels and finish_run all
+    // arrive here, and the answers leave through `InferenceService/RunInferenceSSE`.
+    // Answer them on that path so Cursor's agent host gets the frames it decodes.
+    if let Some(message) = bidi::run_inference_message(&request)? {
+        let request_id = request
+            .request_id
+            .as_ref()
+            .map(|id| id.request_id.as_str())
+            .unwrap_or_default();
+        let requested_model = match message.message.as_ref() {
+            Some(ri::run_inference_client_message::Message::RunRequest(run)) => run
+                .requested_model
+                .as_ref()
+                .map(|model| model.model_id.clone()),
+            _ => None,
+        };
+        let owns = match requested_model {
+            Some(model_id) => sessions.owns_model(&model_id).await,
+            // Everything else belongs to a run this gateway already accepted;
+            // a run it did not accept was never started here.
+            _ => true,
+        };
+        if owns {
+            tracing::info!(
+                request_id,
+                seq = request.append_seqno,
+                "RunInference append"
+            );
+            super::run_inference::append(&sessions, request, message).await?;
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::OK;
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/proto"),
+            );
+            return Ok(response);
+        }
+        tracing::info!(
+            request_id,
+            "forwarding RunInference append to Cursor upstream"
+        );
+        return proxy::forward(
+            Extension(proxy),
+            Request::from_parts(parts, Body::from(body)),
+        )
+        .await;
+    }
     let decoded = bidi::decode(&request)?;
     let first_model = decoded.model_id().map(str::to_owned);
     let conversation_id = decoded.conversation_id().map(str::to_owned);

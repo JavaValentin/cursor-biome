@@ -303,6 +303,8 @@ export function CursorSettingsPage() {
     setWaitingForCaRefresh(true);
   };
   const endpoints = endpointGroups(models);
+  // One entry per endpoint, used to move a model between providers.
+  const endpointChoices = endpoints.map((endpoint) => ({ label: endpoint.label, model: stripModel(endpoint.models[0]) }));
   const endpointView = <EndpointSection
     endpoints={endpoints}
     disabled={cursorBusy}
@@ -368,7 +370,7 @@ export function CursorSettingsPage() {
     </ConfirmDialog>
     <Modal fullHeight open={draft !== null} title={editing ? t("编辑模型") : t("添加模型")} banner={draft && (editorTesting || editorTestState) ? <CursorModelTestResult state={editorTestState} testing={editorTesting} /> : undefined} busy={cursorBusy || savingAndTesting} onClose={() => { if (editing && editorTesting) void cancelModelTest(editing.model_hash); setDraft(null); setEditing(null); }} onSubmit={() => void save()} submitLabel={t("保存")} secondaryAction={<button type="button" className={controls.secondary} disabled={cursorBusy || savingAndTesting} onClick={() => void (editorTesting && editing ? cancelModelTest(editing.model_hash) : saveAndTest())}>{savingAndTesting ? t("处理中…") : editorTesting ? t("取消测试") : t("保存并测试")}</button>}>
       {draft && <>
-        <CursorModelEditor draft={draft} modelOptions={modelOptions} discovering={discovering} onChange={setDraft} onDiscover={discover} />
+        <CursorModelEditor draft={draft} modelOptions={modelOptions} discovering={discovering} endpoints={endpointChoices} onChange={setDraft} onDiscover={discover} />
       </>}
     </Modal>
     <ConfirmDialog open={caCommand !== null} title={t("安装本地 CA")} cancelLabel={t("关闭")} confirmLabel={t("打开终端")} onCancel={() => setCaCommand(null)} onConfirm={openCaTerminal}>
@@ -467,4 +469,10 @@ function parseObject(text: string, label: string): Record<string, unknown> {
 
 function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** Drops the fields the API assigns, so a Model can be posted back as input. */
+function stripModel(model: Model): ModelInput {
+  const { model_hash: _hash, created_at_ms: _created, updated_at_ms: _updated, ...input } = model;
+  return input;
 }
